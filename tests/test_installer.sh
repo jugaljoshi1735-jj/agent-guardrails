@@ -48,7 +48,8 @@ cat << 'EOF' > "${FAKE_HOME}/.cursor/hooks.json"
 EOF
 
 # 2. Run installer (with empty PATH for claude so we test pure file/JSON behavior deterministically)
-HOME="$FAKE_HOME" PATH="/usr/bin:/bin" bash "$INSTALLER" >/dev/null
+install_out=$(HOME="$FAKE_HOME" PATH="/usr/bin:/bin" bash "$INSTALLER" 2>&1)
+[[ "$install_out" != *"AG_OLLAMA_REVIEW_MODEL"* ]] || { echo "FAIL unexpected Ollama prompt in install output: $install_out"; exit 1; }
 # Run a second time to verify idempotency (no duplicate stop hooks)
 HOME="$FAKE_HOME" PATH="/usr/bin:/bin" bash "$INSTALLER" >/dev/null
 

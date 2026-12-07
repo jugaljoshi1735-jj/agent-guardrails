@@ -272,7 +272,5 @@ case "$MODE" in
     install_cursor_user
     echo ""
     echo "Done! Start a new Claude Code / Cursor chat (or run /reload-plugins in Claude Code)."
-    echo "Optional cross-family local reviewer (~/.zshrc):"
-    echo "  export AG_OLLAMA_REVIEW_MODEL=\"gemma4:26b\""
     ;;
 esac
