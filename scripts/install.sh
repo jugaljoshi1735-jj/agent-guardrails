@@ -379,11 +379,12 @@ install_claude_plugin() {
   [ "$after_en" = "1" ]
 }
 
-remove_duplicate_user_rules() {
-  # The plugin's SessionStart hook already loads rules.md; a second copy doubles the per-session cost and drifts between versions.
+clear_duplicate_user_rules() {
+  # The plugin's SessionStart hook already loads rules.md, so a second copy doubles the per-session cost and
+  # drifts between versions. The file stays: install and upgrade never delete a file the user already has.
   if [ -f "$USER_RULES_FILE" ] && head -n 1 "$USER_RULES_FILE" | grep -qF "$RULES_MARKER"; then
-    rm -f "$USER_RULES_FILE"
-    record_remove "Duplicate Claude Code rule (~/.claude/rules/agent-guardrails.md; the plugin now loads the rules)"
+    : > "$USER_RULES_FILE"
+    record_update "Claude Code rule (~/.claude/rules/agent-guardrails.md): cleared the duplicate rules; file kept, the plugin loads them"
   fi
 }
 
@@ -391,7 +392,7 @@ install_claude_user() {
   local claude_bin
   claude_bin="$(find_claude_bin)"
   if [ -n "$claude_bin" ] && install_claude_plugin "$claude_bin"; then
-    remove_duplicate_user_rules
+    clear_duplicate_user_rules
   else
     sync_file "${ROOT_DIR}/plugins/agent-guardrails/rules.md" "$USER_RULES_FILE" "Claude Code rule (~/.claude/rules/agent-guardrails.md)"
   fi
@@ -444,7 +445,7 @@ EOF
 
 print_change_report() {
   local scope_label="$1"
-  if [ "${#ADDED[@]}" -eq 0 ] && [ "${#UPDATED[@]}" -eq 0 ] && [ "${#REMOVED[@]}" -eq 0 ]; then
+  if [ "${#ADDED[@]}" -eq 0 ] && [ "${#UPDATED[@]}" -eq 0 ]; then
     if [ "$VERSION_MISMATCH" = "1" ]; then
       echo "Nothing changed (${scope_label}); see the version warning above."
       return 0
@@ -459,13 +460,8 @@ print_change_report() {
   for item in ${UPDATED[@]+"${UPDATED[@]}"}; do
     echo "  ~ Updated: ${item}"
   done
-  for item in ${REMOVED[@]+"${REMOVED[@]}"}; do
-    echo "  - Removed: ${item}"
-  done
-  local removed_note=""
-  [ "${#REMOVED[@]}" -gt 0 ] && removed_note=", ${#REMOVED[@]} removed"
   echo ""
-  echo "✔ agent-guardrails (v${PLUGIN_VERSION}) synced (${#ADDED[@]} added, ${#UPDATED[@]} updated${removed_note}; existing configs untouched)."
+  echo "✔ agent-guardrails (v${PLUGIN_VERSION}) synced (${#ADDED[@]} added, ${#UPDATED[@]} updated; existing configs untouched)."
 }
 
 uninstall_all() {
@@ -590,7 +586,7 @@ case "$MODE" in
     install_cursor_user
     install_cli_symlink
     print_change_report "Claude Code & Cursor"
-    if [ "${#ADDED[@]}" -gt 0 ] || [ "${#UPDATED[@]}" -gt 0 ] || [ "${#REMOVED[@]}" -gt 0 ]; then
+    if [ "${#ADDED[@]}" -gt 0 ] || [ "${#UPDATED[@]}" -gt 0 ]; then
       echo "Start a new Claude Code / Cursor chat (or run /reload-plugins in Claude Code)."
     fi
     ;;

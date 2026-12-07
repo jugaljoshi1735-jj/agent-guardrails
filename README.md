@@ -78,7 +78,7 @@ The command can also go in `~/.config/agent-guardrails/reviewer-cmd`. A reposito
 - Never edits your `CLAUDE.md`, `settings.json`, rules or skills. Everything it adds is namespaced (`agent-guardrails:*` in Claude Code, `agent-guardrails-*` in Cursor).
 - `~/.cursor/hooks.json` is merged: your hooks stay, a timestamped backup is kept, and a malformed file is left untouched.
 - The hooks allow an action by exiting quietly, so your own stricter hooks and `permissions.deny` rules still apply. To turn off one guard, set `AG_DISABLE_GIT_GUARD=1` or `AG_DISABLE_SECRET_GUARD=1`.
-- In Claude Code the plugin loads the rules at session start. Only if the `claude` CLI is unavailable does the installer write `~/.claude/rules/agent-guardrails.md` instead, so the rules never load twice.
+- Install and upgrade never delete your files. In Claude Code the plugin loads the rules at session start; if an older install left the same rules in `~/.claude/rules/agent-guardrails.md`, that file is kept and only its duplicate text is cleared. The installer writes the rules there only when the `claude` CLI is unavailable.
 
 ## Uninstall
 

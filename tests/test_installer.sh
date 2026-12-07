@@ -7,7 +7,23 @@ CUR_VER="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["vers
 
 FAKE_HOME=$(mktemp -d)
 TARGET_REPO=$(mktemp -d)
-trap 'rm -rf "$FAKE_HOME" "$TARGET_REPO"' EXIT
+SNAPSHOT=$(mktemp)
+trap 'rm -rf "$FAKE_HOME" "$TARGET_REPO" "$SNAPSHOT"' EXIT
+
+# Install and upgrade runs may add or rewrite files but must never delete one the user already has.
+snapshot_files() {
+  (cd "$1" && find . \( -type f -o -type l \) | sort) > "$SNAPSHOT"
+}
+assert_nothing_deleted() {
+  local gone
+  gone=$(cd "$1" && while IFS= read -r f; do [ -e "$f" ] || [ -L "$f" ] || echo "$f"; done < "$SNAPSHOT")
+  if [ -n "$gone" ]; then
+    echo "FAIL $2 deleted files that were already on the machine:"
+    echo "$gone"
+    echo "Never delete a user's file during install/upgrade: clear the duplicated content and keep the file (only --uninstall removes files)."
+    exit 1
+  fi
+}
 
 # 1. Seed pre-existing personal Claude Code & Cursor configs — including overlapping skill names
 #    (tdd, diagnosing-bugs, root-cause-debug) and existing beforeShellExecution/beforeReadFile/stop hooks!
@@ -80,7 +96,9 @@ cat << 'EOF' > "${FAKE_HOME}/.cursor/hooks.json"
 EOF
 
 # 2. Run installer twice to verify exact Added -> Nothing changed reporting & zero-corruption
+snapshot_files "$FAKE_HOME"
 install_out=$(HOME="$FAKE_HOME" PATH="/usr/bin:/bin" bash "$INSTALLER" 2>&1)
+assert_nothing_deleted "$FAKE_HOME" "first install"
 [[ "$install_out" != *"AG_OLLAMA_REVIEW_MODEL"* ]] || { echo "FAIL unexpected Ollama prompt in install output: $install_out"; exit 1; }
 [[ "$install_out" == *"+ Added: Cursor skill (agent-guardrails-repo-memory)"* ]] || { echo "FAIL missing Added skill message: $install_out"; exit 1; }
 [[ "$install_out" == *"+ Added: Claude Code rule"* ]] || { echo "FAIL missing Added Claude rule message: $install_out"; exit 1; }
@@ -95,7 +113,9 @@ bak_count_after=$(ls "${FAKE_HOME}/.cursor/hooks.json.bak."* 2>/dev/null | wc -l
 # Simulate an upgrade where one new skill was added and one rule changed
 rm -rf "${FAKE_HOME}/.cursor/skills/agent-guardrails-repo-memory"
 echo "OLD VERSION" >> "${FAKE_HOME}/.claude/rules/agent-guardrails.md"
+snapshot_files "$FAKE_HOME"
 upgrade_out=$(HOME="$FAKE_HOME" PATH="/usr/bin:/bin" bash "$INSTALLER" 2>&1)
+assert_nothing_deleted "$FAKE_HOME" "upgrade"
 [[ "$upgrade_out" == *"+ Added: Cursor skill (agent-guardrails-repo-memory)"* ]] || { echo "FAIL missing incremental Added message: $upgrade_out"; exit 1; }
 [[ "$upgrade_out" == *"~ Updated: Claude Code rule"* ]] || { echo "FAIL missing incremental Updated message: $upgrade_out"; exit 1; }
 [[ "$upgrade_out" == *"1 added, 1 updated"* ]] || { echo "FAIL expected 1 added, 1 updated count, got: $upgrade_out"; exit 1; }
@@ -269,10 +289,13 @@ out=$(HOME="$FAKE_HOME" PATH="${MOCK_BIN}:/usr/bin:/bin" MOCK_CLAUDE_FAIL=1 bash
 [[ "$out" == *"warning: simulated claude failure"* ]] || { echo "FAIL expected claude warning, got: $out"; rm -rf "$MOCK_BIN"; exit 1; }
 [ -f "${FAKE_HOME}/.claude/rules/agent-guardrails.md" ] || { echo "FAIL rules file must stay as the fallback when the plugin cannot be installed"; rm -rf "$MOCK_BIN"; exit 1; }
 
+snapshot_files "$FAKE_HOME"
 out=$(HOME="$FAKE_HOME" PATH="${MOCK_BIN}:/usr/bin:/bin" MOCK_CLAUDE_FAIL=0 MOCK_CLAUDE_VER="1.2.0" bash "$INSTALLER" --claude-only 2>&1)
+assert_nothing_deleted "$FAKE_HOME" "plugin install"
 [[ "$out" == *"+ Added: Claude Code plugin (agent-guardrails@agent-guardrails v1.2.0)"* ]] || { echo "FAIL expected claude Added v1.2.0, got: $out"; rm -rf "$MOCK_BIN"; exit 1; }
-[[ "$out" == *"- Removed: Duplicate Claude Code rule"* ]] || { echo "FAIL expected duplicate rules file removal, got: $out"; rm -rf "$MOCK_BIN"; exit 1; }
-[ ! -f "${FAKE_HOME}/.claude/rules/agent-guardrails.md" ] || { echo "FAIL rules file must be removed once the plugin (which loads the rules) is enabled"; rm -rf "$MOCK_BIN"; exit 1; }
+[[ "$out" == *"~ Updated: Claude Code rule (~/.claude/rules/agent-guardrails.md): cleared the duplicate rules"* ]] || { echo "FAIL expected duplicate rules to be cleared, got: $out"; rm -rf "$MOCK_BIN"; exit 1; }
+[ -f "${FAKE_HOME}/.claude/rules/agent-guardrails.md" ] && ! grep -q "Engineering standards" "${FAKE_HOME}/.claude/rules/agent-guardrails.md" \
+  || { echo "FAIL rules file must be kept but emptied of the rules the plugin already loads"; rm -rf "$MOCK_BIN"; exit 1; }
 [ "$(cat "${FAKE_HOME}/.claude/rules/personal.md")" = "MY EXISTING MODULAR RULE" ] || { echo "FAIL personal rule touched"; rm -rf "$MOCK_BIN"; exit 1; }
 
 out=$(HOME="$FAKE_HOME" PATH="${MOCK_BIN}:/usr/bin:/bin" MOCK_CLAUDE_FAIL=0 MOCK_CLAUDE_VER="$CUR_VER" bash "$INSTALLER" --claude-only 2>&1)
