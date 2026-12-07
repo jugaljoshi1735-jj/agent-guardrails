@@ -264,22 +264,32 @@ fi
 echo "$*" >> "${HOME}/.claude-mock-calls"
 inst="${HOME}/.claude/plugins/installed_plugins.json"
 record() {
+  local en_flag="${1:-True}"
   mkdir -p "${HOME}/.claude/plugins"
   cat << JSON > "$inst"
 {"version":2,"plugins":{"agent-guardrails@agent-guardrails":[{"scope":"user","version":"${MOCK_CLAUDE_VER:-1.3.0}"}]}}
 JSON
-  python3 - "${HOME}/.claude/settings.json" <<'PY'
+  python3 - "${HOME}/.claude/settings.json" "$en_flag" <<'PY'
 import json, os, sys
-p = sys.argv[1]
+p, en = sys.argv[1], sys.argv[2] == "True"
 d = json.load(open(p)) if os.path.isfile(p) else {}
-d.setdefault("enabledPlugins", {})["agent-guardrails@agent-guardrails"] = True
+d.setdefault("enabledPlugins", {})["agent-guardrails@agent-guardrails"] = en
 json.dump(d, open(p, "w"))
 PY
 }
 if [ "${1:-}" = "plugin" ] && [ "${2:-}" = "install" ]; then
-  [ -f "$inst" ] && grep -q 'agent-guardrails@agent-guardrails' "$inst" || record
+  if [ -f "$inst" ] && python3 -c 'import json,sys; entries=json.load(open(sys.argv[1])).get("plugins",{}).get("agent-guardrails@agent-guardrails",[]); sys.exit(0 if any(isinstance(e,dict) and e.get("scope") in ("user",None,"") for e in entries) else 1)' "$inst"; then
+    exit 0
+  fi
+  if [ "${MOCK_CLAUDE_START_DISABLED:-0}" = "1" ]; then
+    record "False"
+  else
+    record "True"
+  fi
 elif [ "${1:-}" = "plugin" ] && [ "${2:-}" = "update" ]; then
-  record
+  record "True"
+elif [ "${1:-}" = "plugin" ] && [ "${2:-}" = "enable" ]; then
+  record "True"
 fi
 exit 0
 EOF
@@ -306,10 +316,31 @@ out=$(HOME="$FAKE_HOME" PATH="${MOCK_BIN}:/usr/bin:/bin" MOCK_CLAUDE_FAIL=0 MOCK
 [[ "$out" == *"Nothing changed"* ]] || { echo "FAIL expected claude Nothing changed on repeat run, got: $out"; rm -rf "$MOCK_BIN"; exit 1; }
 
 STALE_HOME=$(mktemp -d)
-out=$(HOME="$STALE_HOME" PATH="${MOCK_BIN}:/usr/bin:/bin" MOCK_CLAUDE_FAIL=0 MOCK_CLAUDE_VER="0.9.0" bash "$INSTALLER" --claude-only 2>&1)
+out_first=$(HOME="$STALE_HOME" PATH="${MOCK_BIN}:/usr/bin:/bin" MOCK_CLAUDE_FAIL=0 MOCK_CLAUDE_VER="0.9.0" bash "$INSTALLER" --claude-only 2>&1)
+out_second=$(HOME="$STALE_HOME" PATH="${MOCK_BIN}:/usr/bin:/bin" MOCK_CLAUDE_FAIL=0 MOCK_CLAUDE_VER="0.9.0" bash "$INSTALLER" --claude-only 2>&1)
 rm -rf "$STALE_HOME"
-[[ "$out" == *"Claude Code reports agent-guardrails@agent-guardrails v0.9.0"* ]] || { echo "FAIL expected version-mismatch warning, got: $out"; rm -rf "$MOCK_BIN"; exit 1; }
-[[ "$out" != *"already up to date"* ]] || { echo "FAIL must not claim up to date while versions differ: $out"; rm -rf "$MOCK_BIN"; exit 1; }
+[[ "$out_first" == *"Claude Code reports agent-guardrails@agent-guardrails v0.9.0"* ]] || { echo "FAIL expected version-mismatch warning on first run, got: $out_first"; rm -rf "$MOCK_BIN"; exit 1; }
+[[ "$out_first" != *"✔ agent-guardrails (v${CUR_VER}) synced"* ]] || { echo "FAIL must not claim v${CUR_VER} synced while Claude reports v0.9.0: $out_first"; rm -rf "$MOCK_BIN"; exit 1; }
+[[ "$out_second" == *"see the version warning above"* ]] || { echo "FAIL expected repeat mismatch message on second run, got: $out_second"; rm -rf "$MOCK_BIN"; exit 1; }
+[[ "$out_second" != *"already up to date"* ]] || { echo "FAIL must not claim up to date while versions differ: $out_second"; rm -rf "$MOCK_BIN"; exit 1; }
+
+# Project-only plugin entry must not mask missing user-scope install, and symlinked rules file target must never be truncated
+SCOPE_HOME=$(mktemp -d)
+EXT_RULES=$(mktemp)
+printf 'Engineering standards from `agent-guardrails`:\nUSER SYMLINKED RULES TARGET\n' > "$EXT_RULES"
+mkdir -p "${SCOPE_HOME}/.claude/plugins" "${SCOPE_HOME}/.claude/rules"
+ln -s "$EXT_RULES" "${SCOPE_HOME}/.claude/rules/agent-guardrails.md"
+cat << 'JSON' > "${SCOPE_HOME}/.claude/plugins/installed_plugins.json"
+{"version":2,"plugins":{"agent-guardrails@agent-guardrails":[{"scope":"project","version":"1.2.0"}]}}
+JSON
+HOME="$SCOPE_HOME" PATH="${MOCK_BIN}:/usr/bin:/bin" MOCK_CLAUDE_FAIL=0 MOCK_CLAUDE_START_DISABLED=1 MOCK_CLAUDE_VER="$CUR_VER" bash "$INSTALLER" --claude-only >/dev/null 2>&1
+grep -q "^plugin install agent-guardrails@agent-guardrails --scope user$" "${SCOPE_HOME}/.claude-mock-calls" \
+  || { echo "FAIL project-scoped entry masked user-scope plugin install: $(cat "${SCOPE_HOME}/.claude-mock-calls")"; rm -rf "$SCOPE_HOME" "$EXT_RULES" "$MOCK_BIN"; exit 1; }
+grep -q "^plugin enable agent-guardrails@agent-guardrails --scope user$" "${SCOPE_HOME}/.claude-mock-calls" \
+  || { echo "FAIL disabled plugin was not enabled with --scope user: $(cat "${SCOPE_HOME}/.claude-mock-calls")"; rm -rf "$SCOPE_HOME" "$EXT_RULES" "$MOCK_BIN"; exit 1; }
+grep -q "USER SYMLINKED RULES TARGET" "$EXT_RULES" \
+  || { echo "FAIL clear_duplicate_user_rules truncated symlink target!"; rm -rf "$SCOPE_HOME" "$EXT_RULES" "$MOCK_BIN"; exit 1; }
+rm -rf "$SCOPE_HOME" "$EXT_RULES"
 rm -rf "$MOCK_BIN"
 
 NON_GIT_DIR=$(mktemp -d)

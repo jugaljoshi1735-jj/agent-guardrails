@@ -163,21 +163,34 @@ def render_sarif(result: AuditResult) -> str:
             }
         )
 
+    run_entry: dict[str, object] = {
+        "tool": {
+            "driver": {
+                "name": "agent-audit",
+                "version": __version__,
+                "informationUri": "https://github.com/jugaljoshi1735-jj/agent-guardrails",
+                "rules": list(rules_map.values()),
+            }
+        },
+        "results": sarif_results,
+    }
+    if result.external_tools_failed:
+        run_entry["invocations"] = [
+            {
+                "executionSuccessful": False,
+                "toolExecutionNotifications": [
+                    {
+                        "level": "error",
+                        "message": {"text": f"External scanner `{name}` did not finish: {reason}"},
+                    }
+                    for name, reason in result.external_tools_failed
+                ],
+            }
+        ]
+
     sarif = {
         "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
         "version": "2.1.0",
-        "runs": [
-            {
-                "tool": {
-                    "driver": {
-                        "name": "agent-audit",
-                        "version": __version__,
-                        "informationUri": "https://github.com/jugaljoshi1735-jj/agent-guardrails",
-                        "rules": list(rules_map.values()),
-                    }
-                },
-                "results": sarif_results,
-            }
-        ],
+        "runs": [run_entry],
     }
     return json.dumps(sarif, indent=2) + "\n"

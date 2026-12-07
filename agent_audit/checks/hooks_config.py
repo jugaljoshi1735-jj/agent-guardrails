@@ -25,7 +25,7 @@ def check_hooks_and_config(inv: RepoInventory) -> list[Finding]:
             if not isinstance(data, dict):
                 findings.append(
                     Finding(
-                        rule_id="CFG-001",
+                        rule_id="CFG-011",
                         title="Agent JSON config root must be an object",
                         severity=Severity.HIGH,
                         category=Category.HOOKS_CONFIG,
@@ -112,7 +112,7 @@ def check_hooks_and_config(inv: RepoInventory) -> list[Finding]:
                 if "timeout" not in h and not hrel.startswith(".cursor/"):
                     findings.append(
                         Finding(
-                            rule_id="CFG-005",
+                            rule_id="CFG-008",
                             title=f"Hook on `{event_name}` has no explicit `timeout` bound",
                             severity=Severity.LOW,
                             category=Category.HOOKS_CONFIG,
@@ -239,7 +239,7 @@ def check_hooks_and_config(inv: RepoInventory) -> list[Finding]:
         if not sname or not sdesc:
             findings.append(
                 Finding(
-                    rule_id="CFG-006",
+                    rule_id="CFG-012",
                     title="Incomplete `SKILL.md` frontmatter (`name` and `description` required)",
                     severity=Severity.MEDIUM,
                     category=Category.HOOKS_CONFIG,
@@ -253,7 +253,7 @@ def check_hooks_and_config(inv: RepoInventory) -> list[Finding]:
         elif is_standard_skill_root and sname != parent_folder:
             findings.append(
                 Finding(
-                    rule_id="CFG-006",
+                    rule_id="CFG-010",
                     title=f"Skill `name: {sname}` does not match folder `{parent_folder}`",
                     severity=Severity.LOW,
                     category=Category.HOOKS_CONFIG,
@@ -276,7 +276,7 @@ def check_hooks_and_config(inv: RepoInventory) -> list[Finding]:
             ):
                 findings.append(
                     Finding(
-                        rule_id="CFG-006",
+                        rule_id="CFG-009",
                         title="Cursor `.mdc` rule has no activation trigger (`alwaysApply`, `globs`, or `description`)",
                         severity=Severity.MEDIUM,
                         category=Category.HOOKS_CONFIG,

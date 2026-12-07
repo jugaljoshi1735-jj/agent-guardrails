@@ -82,7 +82,7 @@ def check_token_efficiency(inv: RepoInventory) -> tuple[list[Finding], TokenBrea
             findings.append(
                 Finding(
                     rule_id="TOK-001",
-                    title=f"Severely oversized always-on instruction file (~{toks:,} tokens)",
+                    title=f"Oversized always-on instruction file (~{toks:,} tokens, severe)",
                     severity=Severity.HIGH,
                     category=Category.TOKEN_EFFICIENCY,
                     file_path=rel,
@@ -96,7 +96,7 @@ def check_token_efficiency(inv: RepoInventory) -> tuple[list[Finding], TokenBrea
             findings.append(
                 Finding(
                     rule_id="TOK-001",
-                    title=f"Large always-on instruction file ({lcount:,} lines, ~{toks:,} tokens)",
+                    title=f"Oversized always-on instruction file ({lcount:,} lines, ~{toks:,} tokens)",
                     severity=Severity.MEDIUM,
                     category=Category.TOKEN_EFFICIENCY,
                     file_path=rel,
@@ -174,7 +174,7 @@ def check_token_efficiency(inv: RepoInventory) -> tuple[list[Finding], TokenBrea
             if len(s1) == 1 and len(s2) == 1 and s1 != s2:
                 findings.append(
                     Finding(
-                        rule_id="TOK-003",
+                        rule_id="TOK-009",
                         title=f"Conflicting package manager commands (`{next(iter(s1))}` vs `{next(iter(s2))}`)",
                         severity=Severity.MEDIUM,
                         category=Category.TOKEN_EFFICIENCY,
@@ -223,7 +223,7 @@ def check_token_efficiency(inv: RepoInventory) -> tuple[list[Finding], TokenBrea
         if globs_val.strip("[]\"' ") in ("*", "**", "**/*"):
             findings.append(
                 Finding(
-                    rule_id="TOK-004",
+                    rule_id="TOK-010",
                     title="Path-scoped rule uses catch-all `**/*` glob",
                     severity=Severity.LOW,
                     category=Category.TOKEN_EFFICIENCY,
@@ -271,7 +271,7 @@ def check_token_efficiency(inv: RepoInventory) -> tuple[list[Finding], TokenBrea
         findings.append(
             Finding(
                 rule_id="TOK-002",
-                title=f"Elevated per-turn always-on context tax (~{tb.total_always_on_tokens:,} tokens/turn)",
+                title=f"Excessive aggregate per-turn context tax (~{tb.total_always_on_tokens:,} tokens/turn, elevated)",
                 severity=Severity.MEDIUM,
                 category=Category.TOKEN_EFFICIENCY,
                 file_path=".",
@@ -310,11 +310,14 @@ def check_token_efficiency(inv: RepoInventory) -> tuple[list[Finding], TokenBrea
         for cand, line_no in extract_referenced_repo_paths(txt):
             if cand in reported_paths:
                 continue
-            full_from_root = os.path.normpath(inv.abs_path(cand))
-            full_from_dir = os.path.normpath(os.path.join(base_dir, cand))
-            if not any(is_within(p, inv.repo_root) for p in (full_from_root, full_from_dir)):
+            in_repo = [
+                p
+                for p in (os.path.normpath(inv.abs_path(cand)), os.path.normpath(os.path.join(base_dir, cand)))
+                if is_within(p, inv.repo_root)
+            ]
+            if not in_repo:
                 continue
-            if not (os.path.exists(full_from_root) or os.path.exists(full_from_dir)):
+            if not any(os.path.exists(p) for p in in_repo):
                 reported_paths.add(cand)
                 findings.append(
                     Finding(

@@ -105,8 +105,8 @@ if os.path.isfile(inst_path):
         entries = json.load(open(inst_path, encoding="utf-8")).get("plugins", {}).get(plugin_id, [])
         if isinstance(entries, list) and entries:
             chosen = next(
-                (e for e in entries if isinstance(e, dict) and e.get("scope") == "user"),
-                entries[0] if isinstance(entries[0], dict) else None,
+                (e for e in entries if isinstance(e, dict) and e.get("scope") in ("user", None, "")),
+                None,
             )
             if isinstance(chosen, dict):
                 ver = str(chosen.get("version") or "")
@@ -357,7 +357,7 @@ install_claude_plugin() {
   after_state="$(claude_installed_state)"
   after_en="${after_state##*|}"
   if [ "$after_en" != "1" ]; then
-    "$claude_bin" plugin enable "$PLUGIN_ID" >/dev/null 2>&1 || true
+    "$claude_bin" plugin enable "$PLUGIN_ID" --scope user >/dev/null 2>&1 || true
     after_state="$(claude_installed_state)"
     after_en="${after_state##*|}"
   fi
@@ -382,7 +382,7 @@ install_claude_plugin() {
 clear_duplicate_user_rules() {
   # The plugin's SessionStart hook already loads rules.md, so a second copy doubles the per-session cost and
   # drifts between versions. The file stays: install and upgrade never delete a file the user already has.
-  if [ -f "$USER_RULES_FILE" ] && head -n 1 "$USER_RULES_FILE" | grep -qF "$RULES_MARKER"; then
+  if [ -f "$USER_RULES_FILE" ] && [ ! -L "$USER_RULES_FILE" ] && head -n 1 "$USER_RULES_FILE" | grep -qF "$RULES_MARKER"; then
     : > "$USER_RULES_FILE"
     record_update "Claude Code rule (~/.claude/rules/agent-guardrails.md): cleared the duplicate rules; file kept, the plugin loads them"
   fi
@@ -461,6 +461,10 @@ print_change_report() {
     echo "  ~ Updated: ${item}"
   done
   echo ""
+  if [ "$VERSION_MISMATCH" = "1" ]; then
+    echo "⚠ agent-guardrails synced (${#ADDED[@]} added, ${#UPDATED[@]} updated; existing configs untouched), but Claude Code is not on v${PLUGIN_VERSION} yet — see the version warning above."
+    return 0
+  fi
   echo "✔ agent-guardrails (v${PLUGIN_VERSION}) synced (${#ADDED[@]} added, ${#UPDATED[@]} updated; existing configs untouched)."
 }
 

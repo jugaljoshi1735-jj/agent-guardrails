@@ -49,7 +49,7 @@ def check_engineering_discipline(inv: RepoInventory) -> list[Finding]:
             target_doc = inv.always_on_instructions[0] if inv.always_on_instructions else "AGENTS.md"
             findings.append(
                 Finding(
-                    rule_id="ENG-001",
+                    rule_id="ENG-008",
                     title="Agent instructions omit concrete test / lint execution commands",
                     severity=Severity.MEDIUM,
                     category=Category.ENGINEERING_DISCIPLINE,
@@ -143,7 +143,7 @@ def check_engineering_discipline(inv: RepoInventory) -> list[Finding]:
         if not inv.ci_workflows:
             findings.append(
                 Finding(
-                    rule_id="ENG-005",
+                    rule_id="ENG-007",
                     title="No CI workflow validating repository checks on pull requests",
                     severity=Severity.LOW,
                     category=Category.ENGINEERING_DISCIPLINE,

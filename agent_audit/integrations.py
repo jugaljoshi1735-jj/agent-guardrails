@@ -5,7 +5,7 @@ import os
 import shutil
 import subprocess
 import tempfile
-from agent_audit.discovery import RepoInventory
+from agent_audit.discovery import RepoInventory, is_within
 from agent_audit.models import Category, Finding, Severity
 
 SHELLCHECK_TIMEOUT_S = 30
@@ -62,10 +62,17 @@ def _run(cmd: list[str], timeout: int, ok_codes: tuple[int, ...]) -> subprocess.
 def _shellcheck(shellcheck_bin: str, inv: RepoInventory, rel: str) -> list[Finding]:
     # shellcheck exits 1 when it reports issues; anything else is a failure to scan.
     proc = _run([shellcheck_bin, "-f", "json", "-S", "warning", inv.abs_path(rel)], SHELLCHECK_TIMEOUT_S, (0, 1))
+    if not proc.stdout.strip():
+        if proc.returncode == 1:
+            detail = proc.stderr.strip().splitlines()[-1][:200] if proc.stderr.strip() else "no JSON output"
+            raise ScannerError(f"exit code 1 without JSON output: {detail}")
+        return []
     try:
-        issues = json.loads(proc.stdout) if proc.stdout.strip() else []
+        issues = json.loads(proc.stdout)
     except ValueError as exc:
         raise ScannerError(f"unreadable output for `{rel}`") from exc
+    if not isinstance(issues, list) or any(not isinstance(item, dict) for item in issues):
+        raise ScannerError(f"unexpected JSON output for `{rel}`")
 
     findings: list[Finding] = []
     for item in issues[:5]:
@@ -99,7 +106,7 @@ def _gitleaks(gitleaks_bin: str, inv: RepoInventory) -> list[Finding]:
             GITLEAKS_TIMEOUT_S,
             (0, 1),
         )
-        if not os.path.getsize(rep_path):
+        if not os.path.isfile(rep_path) or not os.path.getsize(rep_path):
             if proc.returncode == 1:
                 detail = proc.stderr.strip().splitlines()[-1][:200] if proc.stderr.strip() else "no report written"
                 raise ScannerError(f"exit code 1 without a report: {detail}")
@@ -109,15 +116,21 @@ def _gitleaks(gitleaks_bin: str, inv: RepoInventory) -> list[Finding]:
                 leaks = json.load(rf)
         except ValueError as exc:
             raise ScannerError("unreadable JSON report") from exc
+        if not isinstance(leaks, list) or any(not isinstance(lk, dict) for lk in leaks):
+            raise ScannerError("unexpected JSON report")
     finally:
         if os.path.exists(rep_path):
             os.unlink(rep_path)
 
     findings: list[Finding] = []
-    for lk in leaks[:10] if isinstance(leaks, list) else []:
-        fpath = str(lk.get("File", ".")).replace("\\", "/")
-        if fpath.startswith(inv.repo_root):
-            fpath = os.path.relpath(fpath, inv.repo_root).replace("\\", "/")
+    for lk in leaks[:10]:
+        raw_file = str(lk.get("File", "."))
+        abs_file = os.path.abspath(raw_file) if os.path.isabs(raw_file) else os.path.abspath(os.path.join(inv.repo_root, raw_file))
+        fpath = (
+            os.path.relpath(abs_file, inv.repo_root).replace("\\", "/")
+            if is_within(abs_file, inv.repo_root)
+            else raw_file.replace("\\", "/")
+        )
         findings.append(
             Finding(
                 rule_id="EXT-GITLEAKS",

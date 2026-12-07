@@ -124,7 +124,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     # A gate that could not run every requested scanner must not report a clean pass.
-    if args.fail_on != "none" and result.external_tools_failed:
+    if (args.fail_on != "none" or args.min_score > 0) and result.external_tools_failed:
         return 1
 
     if args.fail_on != "none":

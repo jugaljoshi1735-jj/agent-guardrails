@@ -111,7 +111,7 @@ def check_security(inv: RepoInventory) -> list[Finding]:
                     line_no = txt[: hm.start()].count("\n") + 1
                     findings.append(
                         Finding(
-                            rule_id="SEC-002",
+                            rule_id="SEC-008",
                             title="Suspicious instruction-override / shell payload hidden inside HTML comment",
                             severity=Severity.CRITICAL,
                             category=Category.SECURITY,
@@ -176,7 +176,7 @@ def check_security(inv: RepoInventory) -> list[Finding]:
             findings.append(
                 Finding(
                     rule_id="SEC-003",
-                    title="Committed settings set `defaultMode: bypassPermissions`",
+                    title="Committed settings enable `defaultMode: bypassPermissions`",
                     severity=Severity.CRITICAL,
                     category=Category.SECURITY,
                     file_path=srel,
@@ -195,7 +195,7 @@ def check_security(inv: RepoInventory) -> list[Finding]:
                     if norm in WILDCARD_ALLOW_PATTERNS or norm.startswith(("bash(*", "bash(sudo", "bash(rm-rf")):
                         findings.append(
                             Finding(
-                                rule_id="SEC-003",
+                                rule_id="SEC-011",
                                 title=f"Dangerous or wildcard permission `{entry}` in `permissions.allow`",
                                 severity=Severity.HIGH,
                                 category=Category.SECURITY,
@@ -254,7 +254,7 @@ def check_security(inv: RepoInventory) -> list[Finding]:
                     if not (has_at_ver or has_pep_ver):
                         findings.append(
                             Finding(
-                                rule_id="SEC-005",
+                                rule_id="SEC-009",
                                 title=f"Unpinned third-party MCP package `{pkg}` in `{sname}`",
                                 severity=Severity.MEDIUM,
                                 category=Category.SECURITY,
@@ -296,7 +296,7 @@ def check_security(inv: RepoInventory) -> list[Finding]:
                 if any(tok in txt for tok in ("tool_input", ".command", "file_path")):
                     findings.append(
                         Finding(
-                            rule_id="SEC-006",
+                            rule_id="SEC-010",
                             title="Potential command injection via `eval` on tool payload in hook script",
                             severity=Severity.HIGH,
                             category=Category.SECURITY,
