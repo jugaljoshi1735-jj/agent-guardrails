@@ -267,7 +267,7 @@ install_cursor_user() {
   sync_file "${ROOT_DIR}/cursor/agents/agent-guardrails-cross-reviewer.md" "${HOME}/.cursor/agents/agent-guardrails-cross-reviewer.md" "Cursor subagent (agent-guardrails-cross-reviewer)"
   sync_file "${ROOT_DIR}/cursor/skills/agent-guardrails-verified-review/SKILL.md" "${HOME}/.cursor/skills/agent-guardrails-verified-review/SKILL.md" "Cursor skill (agent-guardrails-verified-review)"
 
-  for slug in "lock-in-correction" "root-cause-debug" "test-at-seam" "repo-memory"; do
+  for slug in "lock-in-correction" "root-cause-debug" "test-at-seam" "repo-memory" "repo-audit"; do
     install_cursor_derived_skill "$slug"
   done
 
@@ -282,6 +282,35 @@ install_cursor_user() {
   elif [ "$hook_status" = "UPDATED" ]; then
     record_update "Cursor hooks registration (~/.cursor/hooks.json)"
   fi
+}
+
+install_cli_symlink() {
+  local bin_dir="${HOME}/.local/bin"
+  local link_path="${bin_dir}/agent-audit"
+  local target_bin="${ROOT_DIR}/bin/agent-audit"
+
+  if [ -e "$link_path" ] && [ ! -L "$link_path" ]; then
+    # Never overwrite an existing non-symlink user binary
+    return 0
+  fi
+
+  if [ -L "$link_path" ]; then
+    local cur_target
+    cur_target="$(readlink "$link_path" 2>/dev/null || true)"
+    if [ "$cur_target" = "$target_bin" ]; then
+      return 0
+    fi
+    if [[ "$cur_target" != *"agent-guardrails/bin/agent-audit" ]]; then
+      return 0
+    fi
+    ln -sf "$target_bin" "$link_path"
+    record_update "CLI symlink (~/.local/bin/agent-audit)"
+    return 0
+  fi
+
+  mkdir -p "$bin_dir"
+  ln -s "$target_bin" "$link_path"
+  record_add "CLI symlink (~/.local/bin/agent-audit)"
 }
 
 install_claude_user() {
@@ -426,12 +455,23 @@ uninstall_all() {
     "${HOME}/.cursor/skills/agent-guardrails-root-cause-debug" \
     "${HOME}/.cursor/skills/agent-guardrails-test-at-seam" \
     "${HOME}/.cursor/skills/agent-guardrails-repo-memory" \
+    "${HOME}/.cursor/skills/agent-guardrails-repo-audit" \
     "${HOME}/.cursor/hooks/agent-guardrails"; do
     if [ -d "$d" ]; then
       rm -rf "$d"
       record_remove "$d"
     fi
   done
+
+  local link_path="${HOME}/.local/bin/agent-audit"
+  if [ -L "$link_path" ]; then
+    local cur_target
+    cur_target="$(readlink "$link_path" 2>/dev/null || true)"
+    if [[ "$cur_target" == *"agent-guardrails/bin/agent-audit" ]]; then
+      rm -f "$link_path"
+      record_remove "CLI symlink (~/.local/bin/agent-audit)"
+    fi
+  fi
 
   local hook_rm_status
   hook_rm_status="$(json_merge_tool "cursor-hooks-remove" "${HOME}/.cursor/hooks.json" "$CURSOR_GUARD_CMD" "$CURSOR_STOP_CMD")"
@@ -492,15 +532,18 @@ case "$MODE" in
     ;;
   cursor)
     install_cursor_user
+    install_cli_symlink
     print_change_report "Cursor"
     ;;
   claude)
     install_claude_user
+    install_cli_symlink
     print_change_report "Claude Code"
     ;;
   both)
     install_claude_user
     install_cursor_user
+    install_cli_symlink
     if [ "${#ADDED[@]}" -gt 0 ] || [ "${#UPDATED[@]}" -gt 0 ]; then
       print_change_report "Claude Code & Cursor"
       echo "Start a new Claude Code / Cursor chat (or run /reload-plugins in Claude Code)."

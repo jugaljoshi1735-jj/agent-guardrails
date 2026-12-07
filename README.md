@@ -14,6 +14,7 @@ Enforces core coding-agent standards, on-demand engineering skills, pre-action s
 | **Skill** | **`test-at-seam`** | Enforces vertical `red -> green` slices at public interfaces/seams, bans tautological or over-mocked internal tests, and prevents unrequested scope creep |
 | **Skill** | **`lock-in-correction`** | Converts user course-corrections *and* agent wrong turns into compile/type constraints, lint checks, or red-to-green regression tests |
 | **Optional Skill** | **`repo-memory`** *(opt-in per repo)* | Captures verified, non-obvious repo gotchas and human-gated rule proposals in `.agents/memory/lessons.md` (with gitignored `iterations.local.md`) only in opted-in repos, prioritizing tests over prose |
+| **CLI + Skill** | **`agent-audit` & `repo-audit`** | Cross-vendor diagnostic scanner scoring **Security**, **Token Efficiency**, **Hooks & Config**, and **Engineering Discipline** (0–100), outputting Markdown, JSON, or SARIF 2.1.0 with safe dry-run/opt-in mechanical auto-fixes |
 | **Skill + Subagent** | **`verified-review` + Proof of Work** | Audits every behaviour-affecting change or review with a **different model** (`cross-model-review.sh` or isolated read-only `cross-reviewer` subagent) and ends with a real `## Proof of work` report |
 
 ---
@@ -78,7 +79,29 @@ bash ~/.agent-guardrails/scripts/install.sh --project /path/to/your-repo --with-
 
 ---
 
-## 4. Updating & Uninstalling
+## 4. Repository Auditing & CI Gate (`agent-audit`)
+
+Inspect any repository (across Claude Code, Cursor, Codex/`AGENTS.md`, GitHub Copilot, Gemini CLI/Antigravity, Windsurf, and MCP) for token bloat, hidden prompt injections, hardcoded secrets, broken hooks, and engineering discipline gaps:
+
+```bash
+# Generate full Markdown diagnostic report & 4-pillar score (0-100)
+~/.local/bin/agent-audit /path/to/repo
+
+# Preview safe mechanical auto-fixes (strictly read-only dry-run)
+~/.local/bin/agent-audit /path/to/repo --fix
+
+# Apply safe mechanical fixes (chmod +x hooks, strip hidden Unicode, add .claudeignore/.cursorignore secret blocks)
+~/.local/bin/agent-audit /path/to/repo --fix --apply
+
+# CI/CD gate (fails build on High/Critical findings; emits SARIF 2.1.0 for GitHub Code Scanning)
+~/.local/bin/agent-audit . --format sarif --output audit.sarif --fail-on high
+```
+
+See [docs/best-practices-top-20.md](./docs/best-practices-top-20.md) for the cited Top 20 Proven Agentic Engineering Best Practices and OSS tooling integration (`shellcheck`, `gitleaks`).
+
+---
+
+## 5. Updating & Uninstalling
 
 ```bash
 # Update to latest main
@@ -90,11 +113,12 @@ bash ~/.agent-guardrails/scripts/install.sh --uninstall
 
 ---
 
-## 5. Development & Tests
+## 6. Development & Tests
 
 ```bash
 bash tests/test_plugin_structure.sh
 bash tests/test_pre_tool_guard.sh
 bash tests/test_stop_check.sh
 bash tests/test_installer.sh
+python3 -m unittest discover -s tests -p "test_*.py"
 ```

@@ -123,11 +123,12 @@ assert open(f"{home}/.cursor/skills/root-cause-debug/SKILL.md").read().strip() =
 assert open(f"{home}/.cursor/skills/repo-memory/SKILL.md").read().strip() == "USER CURSOR REPO MEMORY SKILL"
 assert open(f"{home}/.cursor/agents/personal-agent.md").read().strip() == "MY PERSONAL AGENT"
 
-# All 5 namespaced Cursor skills + 3 hook scripts installed cleanly
+# All 6 namespaced Cursor skills + CLI symlink + 3 hook scripts installed cleanly
 assert os.path.isfile(f"{home}/.claude/rules/agent-guardrails.md")
 assert os.path.isfile(f"{home}/.cursor/rules/agent-guardrails.mdc")
 assert os.path.isfile(f"{home}/.cursor/agents/agent-guardrails-cross-reviewer.md")
-for slug in ("verified-review", "lock-in-correction", "root-cause-debug", "test-at-seam", "repo-memory"):
+assert os.path.islink(f"{home}/.local/bin/agent-audit")
+for slug in ("verified-review", "lock-in-correction", "root-cause-debug", "test-at-seam", "repo-memory", "repo-audit"):
     sfile = f"{home}/.cursor/skills/agent-guardrails-{slug}/SKILL.md"
     assert os.path.isfile(sfile), f"Missing {sfile}"
     assert f"name: agent-guardrails-{slug}" in open(sfile).read(), f"Bad frontmatter name in {sfile}"
@@ -240,7 +241,7 @@ fi
 if [ "${1:-}" = "plugin" ] && { [ "${2:-}" = "install" ] || [ "${2:-}" = "update" ]; }; then
   mkdir -p "${HOME}/.claude/plugins"
   cat << JSON > "${HOME}/.claude/plugins/installed_plugins.json"
-{"version":2,"plugins":{"agent-guardrails@agent-guardrails":[{"scope":"user","version":"${MOCK_CLAUDE_VER:-1.2.1}"}]}}
+{"version":2,"plugins":{"agent-guardrails@agent-guardrails":[{"scope":"user","version":"${MOCK_CLAUDE_VER:-1.3.0}"}]}}
 JSON
   python3 - "${HOME}/.claude/settings.json" <<'PY'
 import json, os, sys
@@ -260,10 +261,10 @@ out=$(HOME="$FAKE_HOME" PATH="${MOCK_BIN}:/usr/bin:/bin" MOCK_CLAUDE_FAIL=1 bash
 out=$(HOME="$FAKE_HOME" PATH="${MOCK_BIN}:/usr/bin:/bin" MOCK_CLAUDE_FAIL=0 MOCK_CLAUDE_VER="1.2.0" bash "$INSTALLER" --claude-only 2>&1)
 [[ "$out" == *"+ Added: Claude Code plugin (agent-guardrails@agent-guardrails v1.2.0)"* ]] || { echo "FAIL expected claude Added v1.2.0, got: $out"; rm -rf "$MOCK_BIN"; exit 1; }
 
-out=$(HOME="$FAKE_HOME" PATH="${MOCK_BIN}:/usr/bin:/bin" MOCK_CLAUDE_FAIL=0 MOCK_CLAUDE_VER="1.2.1" bash "$INSTALLER" --claude-only 2>&1)
-[[ "$out" == *"~ Updated: Claude Code plugin (agent-guardrails@agent-guardrails v1.2.0 -> v1.2.1)"* ]] || { echo "FAIL expected claude Updated v1.2.0 -> v1.2.1, got: $out"; rm -rf "$MOCK_BIN"; exit 1; }
+out=$(HOME="$FAKE_HOME" PATH="${MOCK_BIN}:/usr/bin:/bin" MOCK_CLAUDE_FAIL=0 MOCK_CLAUDE_VER="1.3.0" bash "$INSTALLER" --claude-only 2>&1)
+[[ "$out" == *"~ Updated: Claude Code plugin (agent-guardrails@agent-guardrails v1.2.0 -> v1.3.0)"* ]] || { echo "FAIL expected claude Updated v1.2.0 -> v1.3.0, got: $out"; rm -rf "$MOCK_BIN"; exit 1; }
 
-out=$(HOME="$FAKE_HOME" PATH="${MOCK_BIN}:/usr/bin:/bin" MOCK_CLAUDE_FAIL=0 MOCK_CLAUDE_VER="1.2.1" bash "$INSTALLER" --claude-only 2>&1)
+out=$(HOME="$FAKE_HOME" PATH="${MOCK_BIN}:/usr/bin:/bin" MOCK_CLAUDE_FAIL=0 MOCK_CLAUDE_VER="1.3.0" bash "$INSTALLER" --claude-only 2>&1)
 [[ "$out" == *"Nothing changed"* ]] || { echo "FAIL expected claude Nothing changed on repeat run, got: $out"; rm -rf "$MOCK_BIN"; exit 1; }
 rm -rf "$MOCK_BIN"
 
@@ -292,8 +293,9 @@ home = sys.argv[1]
 assert not os.path.exists(f"{home}/.claude/rules/agent-guardrails.md")
 assert not os.path.exists(f"{home}/.cursor/rules/agent-guardrails.mdc")
 assert not os.path.exists(f"{home}/.cursor/hooks/agent-guardrails")
-for slug in ("verified-review", "lock-in-correction", "root-cause-debug", "test-at-seam", "repo-memory"):
+for slug in ("verified-review", "lock-in-correction", "root-cause-debug", "test-at-seam", "repo-memory", "repo-audit"):
     assert not os.path.exists(f"{home}/.cursor/skills/agent-guardrails-{slug}")
+assert not os.path.exists(f"{home}/.local/bin/agent-audit")
 
 # User's own overlapping skills & hooks remain completely intact
 assert open(f"{home}/.claude/CLAUDE.md").read().strip() == "MY PERSONAL CLAUDE.MD CONTENT"

@@ -20,6 +20,7 @@ required_files = [
     "plugins/agent-guardrails/skills/root-cause-debug/SKILL.md",
     "plugins/agent-guardrails/skills/test-at-seam/SKILL.md",
     "plugins/agent-guardrails/skills/repo-memory/SKILL.md",
+    "plugins/agent-guardrails/skills/repo-audit/SKILL.md",
     "plugins/agent-guardrails/scripts/pre-tool-guard.sh",
     "plugins/agent-guardrails/scripts/stop-check.sh",
     "plugins/agent-guardrails/scripts/cross-model-review.sh",
@@ -30,6 +31,9 @@ required_files = [
     "templates/agent-check.sh",
     "templates/project-settings.json",
     "scripts/install.sh",
+    "bin/agent-audit",
+    "agent_audit/cli.py",
+    "docs/best-practices-top-20.md",
     "README.md",
 ]
 
@@ -56,6 +60,7 @@ for mdpath in [
     "plugins/agent-guardrails/skills/root-cause-debug/SKILL.md",
     "plugins/agent-guardrails/skills/test-at-seam/SKILL.md",
     "plugins/agent-guardrails/skills/repo-memory/SKILL.md",
+    "plugins/agent-guardrails/skills/repo-audit/SKILL.md",
     "cursor/agents/agent-guardrails-cross-reviewer.md",
     "cursor/skills/agent-guardrails-verified-review/SKILL.md",
 ]:
@@ -78,6 +83,7 @@ for shpath in [
     "cursor/hooks/cursor-stop-check.sh",
     "templates/agent-check.sh",
     "scripts/install.sh",
+    "bin/agent-audit",
     "tests/test_pre_tool_guard.sh",
     "tests/test_stop_check.sh",
     "tests/test_plugin_structure.sh",

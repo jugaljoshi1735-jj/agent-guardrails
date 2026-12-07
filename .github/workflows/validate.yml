@@ -18,3 +18,7 @@ jobs:
         run: bash tests/test_stop_check.sh
       - name: Run zero-override & hook/skill coexistence installer tests
         run: bash tests/test_installer.sh
+      - name: Run agent-audit diagnostic engine unit & fixture tests
+        run: python3 -m unittest discover -s tests -p "test_*.py" -v
+      - name: Self-audit repository with agent-audit CI gate
+        run: ./bin/agent-audit . --fail-on high

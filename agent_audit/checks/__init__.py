@@ -1,0 +1,37 @@
+from __future__ import annotations
+
+from agent_audit.checks.engineering_discipline import check_engineering_discipline
+from agent_audit.checks.hooks_config import check_hooks_and_config
+from agent_audit.checks.security import check_security
+from agent_audit.checks.token_efficiency import check_token_efficiency
+from agent_audit.discovery import discover_repository
+from agent_audit.integrations import run_optional_external_scanners
+from agent_audit.models import AuditResult
+from agent_audit.scoring import compute_scores
+
+
+def run_audit(repo_root: str, enable_external_tools: bool = False) -> AuditResult:
+    inv = discover_repository(repo_root)
+    tok_findings, token_breakdown = check_token_efficiency(inv)
+    sec_findings = check_security(inv)
+    cfg_findings = check_hooks_and_config(inv)
+    eng_findings = check_engineering_discipline(inv)
+
+    findings = [*sec_findings, *tok_findings, *cfg_findings, *eng_findings]
+    ext_tools: list[str] = []
+    if enable_external_tools:
+        ext_findings, ext_tools = run_optional_external_scanners(inv)
+        findings.extend(ext_findings)
+
+    cat_scores, overall, grade = compute_scores(findings)
+    return AuditResult(
+        repo_root=inv.repo_root,
+        ecosystems_detected=sorted(inv.ecosystems),
+        discovered_files_count=len(inv.all_agent_files),
+        token_breakdown=token_breakdown,
+        findings=findings,
+        category_scores=cat_scores,
+        overall_score=overall,
+        grade=grade,
+        external_tools_run=ext_tools,
+    )
