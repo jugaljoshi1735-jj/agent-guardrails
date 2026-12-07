@@ -78,10 +78,26 @@ cat << 'EOF' > "${FAKE_HOME}/.cursor/hooks.json"
 }
 EOF
 
-# 2. Run installer twice to verify zero-corruption & idempotency
+# 2. Run installer twice to verify exact Added -> Nothing changed reporting & zero-corruption
 install_out=$(HOME="$FAKE_HOME" PATH="/usr/bin:/bin" bash "$INSTALLER" 2>&1)
 [[ "$install_out" != *"AG_OLLAMA_REVIEW_MODEL"* ]] || { echo "FAIL unexpected Ollama prompt in install output: $install_out"; exit 1; }
-HOME="$FAKE_HOME" PATH="/usr/bin:/bin" bash "$INSTALLER" >/dev/null
+[[ "$install_out" == *"+ Added: Cursor skill (agent-guardrails-repo-memory)"* ]] || { echo "FAIL missing Added skill message: $install_out"; exit 1; }
+[[ "$install_out" == *"+ Added: Claude Code rule"* ]] || { echo "FAIL missing Added Claude rule message: $install_out"; exit 1; }
+
+bak_count_before=$(ls "${FAKE_HOME}/.cursor/hooks.json.bak."* 2>/dev/null | wc -l | tr -d ' ')
+second_out=$(HOME="$FAKE_HOME" PATH="/usr/bin:/bin" bash "$INSTALLER" 2>&1)
+bak_count_after=$(ls "${FAKE_HOME}/.cursor/hooks.json.bak."* 2>/dev/null | wc -l | tr -d ' ')
+[ "$bak_count_before" = "$bak_count_after" ] || { echo "FAIL no-op run created extra backup file!"; exit 1; }
+[[ "$second_out" == *"Nothing changed"* ]] || { echo "FAIL expected Nothing changed on second run, got: $second_out"; exit 1; }
+[[ "$second_out" != *"+ Added:"* && "$second_out" != *"~ Updated:"* ]] || { echo "FAIL unexpected changes on second run: $second_out"; exit 1; }
+
+# Simulate an upgrade where one new skill was added and one rule changed
+rm -rf "${FAKE_HOME}/.cursor/skills/agent-guardrails-repo-memory"
+echo "OLD VERSION" >> "${FAKE_HOME}/.claude/rules/agent-guardrails.md"
+upgrade_out=$(HOME="$FAKE_HOME" PATH="/usr/bin:/bin" bash "$INSTALLER" 2>&1)
+[[ "$upgrade_out" == *"+ Added: Cursor skill (agent-guardrails-repo-memory)"* ]] || { echo "FAIL missing incremental Added message: $upgrade_out"; exit 1; }
+[[ "$upgrade_out" == *"~ Updated: Claude Code rule"* ]] || { echo "FAIL missing incremental Updated message: $upgrade_out"; exit 1; }
+[[ "$upgrade_out" == *"1 added, 1 updated"* ]] || { echo "FAIL expected 1 added, 1 updated count, got: $upgrade_out"; exit 1; }
 
 python3 - "$FAKE_HOME" <<'PY'
 import json
@@ -221,14 +237,34 @@ if [ "${MOCK_CLAUDE_FAIL:-0}" = "1" ]; then
   echo "simulated claude failure" >&2
   exit 1
 fi
+if [ "${1:-}" = "plugin" ] && { [ "${2:-}" = "install" ] || [ "${2:-}" = "update" ]; }; then
+  mkdir -p "${HOME}/.claude/plugins"
+  cat << JSON > "${HOME}/.claude/plugins/installed_plugins.json"
+{"version":2,"plugins":{"agent-guardrails@agent-guardrails":[{"scope":"user","version":"${MOCK_CLAUDE_VER:-1.2.1}"}]}}
+JSON
+  python3 - "${HOME}/.claude/settings.json" <<'PY'
+import json, os, sys
+p = sys.argv[1]
+d = json.load(open(p)) if os.path.isfile(p) else {}
+d.setdefault("enabledPlugins", {})["agent-guardrails@agent-guardrails"] = True
+json.dump(d, open(p, "w"))
+PY
+fi
 exit 0
 EOF
 chmod +x "${MOCK_BIN}/claude"
 
 out=$(HOME="$FAKE_HOME" PATH="${MOCK_BIN}:/usr/bin:/bin" MOCK_CLAUDE_FAIL=1 bash "$INSTALLER" --claude-only 2>&1)
 [[ "$out" == *"warning: simulated claude failure"* ]] || { echo "FAIL expected claude warning, got: $out"; rm -rf "$MOCK_BIN"; exit 1; }
-out=$(HOME="$FAKE_HOME" PATH="${MOCK_BIN}:/usr/bin:/bin" MOCK_CLAUDE_FAIL=0 bash "$INSTALLER" --claude-only 2>&1)
-[[ "$out" == *"enabled plugin agent-guardrails@agent-guardrails"* ]] || { echo "FAIL expected claude success, got: $out"; rm -rf "$MOCK_BIN"; exit 1; }
+
+out=$(HOME="$FAKE_HOME" PATH="${MOCK_BIN}:/usr/bin:/bin" MOCK_CLAUDE_FAIL=0 MOCK_CLAUDE_VER="1.2.0" bash "$INSTALLER" --claude-only 2>&1)
+[[ "$out" == *"+ Added: Claude Code plugin (agent-guardrails@agent-guardrails v1.2.0)"* ]] || { echo "FAIL expected claude Added v1.2.0, got: $out"; rm -rf "$MOCK_BIN"; exit 1; }
+
+out=$(HOME="$FAKE_HOME" PATH="${MOCK_BIN}:/usr/bin:/bin" MOCK_CLAUDE_FAIL=0 MOCK_CLAUDE_VER="1.2.1" bash "$INSTALLER" --claude-only 2>&1)
+[[ "$out" == *"~ Updated: Claude Code plugin (agent-guardrails@agent-guardrails v1.2.0 -> v1.2.1)"* ]] || { echo "FAIL expected claude Updated v1.2.0 -> v1.2.1, got: $out"; rm -rf "$MOCK_BIN"; exit 1; }
+
+out=$(HOME="$FAKE_HOME" PATH="${MOCK_BIN}:/usr/bin:/bin" MOCK_CLAUDE_FAIL=0 MOCK_CLAUDE_VER="1.2.1" bash "$INSTALLER" --claude-only 2>&1)
+[[ "$out" == *"Nothing changed"* ]] || { echo "FAIL expected claude Nothing changed on repeat run, got: $out"; rm -rf "$MOCK_BIN"; exit 1; }
 rm -rf "$MOCK_BIN"
 
 NON_GIT_DIR=$(mktemp -d)
@@ -242,8 +278,10 @@ fi
 rm -rf "$NON_GIT_DIR"
 echo "ok   claude CLI status reporting and non-git bootstrap directory protection verified"
 
-# 4. Test --uninstall leaves all pre-existing user files, overlapping skills, and user hooks intact
+# 4. Test --uninstall leaves all pre-existing user files, overlapping skills, and user hooks intact (and second --uninstall reports Nothing changed)
 HOME="$FAKE_HOME" PATH="/usr/bin:/bin" bash "$INSTALLER" --uninstall >/dev/null
+uninstall_repeat=$(HOME="$FAKE_HOME" PATH="/usr/bin:/bin" bash "$INSTALLER" --uninstall 2>&1)
+[[ "$uninstall_repeat" == *"Nothing changed"* ]] || { echo "FAIL expected Nothing changed on second uninstall, got: $uninstall_repeat"; exit 1; }
 
 python3 - "$FAKE_HOME" <<'PY'
 import json
