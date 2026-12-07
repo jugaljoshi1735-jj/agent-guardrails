@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import datetime
+import json
 import os
 import re
+import shutil
 import stat
 import tempfile
-from agent_audit.discovery import is_within
+from agent_audit.discovery import is_within, json_value_line
 from agent_audit.models import AuditResult, FixAction
 
 INVISIBLE_UNICODE_RE = re.compile(
@@ -27,17 +30,29 @@ DEFAULT_AI_IGNORE_PATTERNS = [
 ]
 
 
+PRUNE_PERMISSIONS = "prune_dangerous_permissions"
+MAX_ENTRY_DISPLAY = 120
+
+
 def collect_unique_fixes(result: AuditResult) -> list[FixAction]:
-    seen: set[tuple[str, str]] = set()
-    fixes: list[FixAction] = []
+    """One fix per (kind, file); permission removals from several findings merge into one edit of that file."""
+    by_key: dict[tuple[str, str], FixAction] = {}
     for f in result.findings:
         if f.fix is None:
             continue
         key = (f.fix.kind, f.fix.target_path)
-        if key not in seen:
-            seen.add(key)
-            fixes.append(f.fix)
-    return fixes
+        if key not in by_key:
+            by_key[key] = FixAction(
+                fix_id=f.fix.fix_id,
+                description=f.fix.description,
+                kind=f.fix.kind,
+                target_path=f.fix.target_path,
+                payload={k: list(v) if isinstance(v, list) else v for k, v in f.fix.payload.items()},
+            )
+        elif f.fix.kind == PRUNE_PERMISSIONS:
+            merged = by_key[key].payload.setdefault("entries", [])
+            merged.extend(e for e in f.fix.payload.get("entries", []) if e not in merged)
+    return list(by_key.values())
 
 
 MAX_UNICODE_DETAIL_LINES = 10
@@ -85,6 +100,30 @@ def _strip_invisible(text: str) -> str:
     return leading_bom + INVISIBLE_UNICODE_RE.sub("", body)
 
 
+def _load_settings(full_path: str) -> tuple[str, dict] | None:
+    if not os.path.isfile(full_path):
+        return None
+    text = _read_text(full_path)
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return None
+    return (text, data) if isinstance(data, dict) else None
+
+
+def _present_entries(data: dict, fx: FixAction) -> list[str]:
+    perms = data.get("permissions")
+    allow = perms.get("allow") if isinstance(perms, dict) else None
+    if not isinstance(allow, list):
+        return []
+    return [e for e in fx.payload.get("entries", []) if e in allow]
+
+
+def _display_entry(entry: str) -> str:
+    shown = json.dumps(entry, ensure_ascii=False)
+    return shown if len(shown) <= MAX_ENTRY_DISPLAY else shown[: MAX_ENTRY_DISPLAY - 1] + "…"
+
+
 def describe_fix(root: str, fx: FixAction) -> list[str]:
     """What the fix changes, read-only. Hidden characters are named by code point, never printed."""
     try:
@@ -117,6 +156,13 @@ def describe_fix(root: str, fx: FixAction) -> list[str]:
             return []
         state = "new file" if not os.path.isfile(full_path) else "append"
         return [f"{state}, {len(missing)} lines:"] + [f"+ {p}" for p in missing]
+
+    if fx.kind == PRUNE_PERMISSIONS:
+        loaded = _load_settings(full_path)
+        if loaded is None:
+            return ["skipped: not valid JSON"] if os.path.isfile(full_path) else []
+        text, data = loaded
+        return [f"line {json_value_line(text, e)}: - {_display_entry(e)}" for e in _present_entries(data, fx)]
 
     return []
 
@@ -153,12 +199,42 @@ def apply_fixes(repo_root: str, fixes: list[FixAction]) -> list[tuple[str, list[
                 prefix = _read_text(full_path) if os.path.isfile(full_path) else ""
                 if prefix and not prefix.endswith("\n"):
                     prefix += "\n"
-                header = "# Added by agent-audit (--fix --apply): protect local secrets from AI context\n"
+                header = "# Added by agent-audit (--fix --apply): keep local secrets out of the agent's context\n"
                 new_content = prefix + ("" if not prefix else "\n") + header + "\n".join(missing) + "\n"
                 _atomic_write(full_path, new_content)
                 applied.append((f"Added {len(missing)} secret-protection ignore patterns to `{fx.target_path}`", details))
 
+        elif fx.kind == PRUNE_PERMISSIONS:
+            loaded = _load_settings(full_path)
+            if loaded is None:
+                continue
+            _, data = loaded
+            present = _present_entries(data, fx)
+            if not present:
+                continue
+            backup = _backup_path(full_path)
+            shutil.copy2(full_path, backup)
+            data["permissions"]["allow"] = [e for e in data["permissions"]["allow"] if e not in present]
+            _atomic_write(full_path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+            backup_rel = fx.target_path + backup[len(full_path):]
+            applied.append(
+                (
+                    f"Removed {len(present)} HIGH-risk permission rule{'s' if len(present) != 1 else ''} from `{fx.target_path}`",
+                    [f"backup: {backup_rel}", *details],
+                )
+            )
+
     return applied
+
+
+def _backup_path(full_path: str) -> str:
+    stamp = datetime.datetime.now().strftime("%Y%m%d%H%M%S")
+    candidate = f"{full_path}.bak.{stamp}"
+    n = 1
+    while os.path.exists(candidate):
+        candidate = f"{full_path}.bak.{stamp}-{n}"
+        n += 1
+    return candidate
 
 
 def _atomic_write(full_path: str, content: str) -> None:

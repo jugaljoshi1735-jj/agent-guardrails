@@ -23,13 +23,13 @@ Before building custom checks, mature engineering teams leverage proven open-sou
 1. **Not all `.md` files cost per-turn tokens (`README.md` != `AGENTS.md`):**
    Agents do **not** inject `README.md` or `docs/*.md` on every turn (unless `@README.md` is imported inside `CLAUDE.md`). Penalizing a thorough `README.md` creates false alarms. What actually burns tokens and causes *Context Rot* on every turn is **Always-On Context**: root/ancestor `AGENTS.md`, `CLAUDE.md`, un-scoped `.claude/rules/*.md`, `alwaysApply: true` `.cursor/rules/*.mdc`, `.github/copilot-instructions.md`, skill frontmatter catalogs, and bloated MCP tool schemas.
 2. **Prompts are advisory; only permissions, hooks, and sandboxes are security boundaries:**
-   Writing `"NEVER READ .ENV OR RUN RM -RF"` in `CLAUDE.md` is an L1 advisory hint that fails under context dilution or indirect prompt injection. Security invariants must live in L2 static deny lists (`permissions.deny`, `.claudeignore`/`.cursorignore`) and L3 deterministic hooks (`PreToolUse` / `beforeShellExecution` / `beforeReadFile`).
+   Writing `"NEVER READ .ENV OR RUN RM -RF"` in `CLAUDE.md` is an L1 advisory hint that fails under context dilution or indirect prompt injection. Security invariants must live in L2 static deny lists (`permissions.deny` for Claude Code, which ignores `.claudeignore`; `.cursorignore` for Cursor) and L3 deterministic hooks (`PreToolUse` / `beforeShellExecution` / `beforeReadFile`).
 3. **Auto-loaded `rules/` directories are a second-order prompt injection vector:**
    Agent harnesses auto-load *every* `.md`/`.mdc` file inside `.claude/rules/`, `.cursor/rules/`, and `.agents/rules/`. Placing agent-writable memory, scratchpads, or unapproved rule proposals inside `rules/` lets untrusted repository data promote itself into system-level instructions on the next turn.
 4. **Stale path references in `AGENTS.md` actively induce hallucinations:**
    When a refactor renames `scripts/run_tests.sh` but leaves the old path in `AGENTS.md`, every future session wastes tool calls probing dead paths or hallucinates workarounds. Every file path cited in agent instruction files should be verified against the live working tree in CI.
 5. **Auto-fix must never rewrite human engineering prose unattended:**
-   Mechanical defects (`chmod +x` on hook scripts, stripping invisible zero-width characters, generating missing `.claudeignore`/`.cursorignore` entries) are safe for `--fix --apply`. Rewriting `AGENTS.md` instructions requires human review (`--fix` defaults to a read-only dry-run plan).
+   Mechanical defects (`chmod +x` on hook scripts, stripping invisible zero-width characters, generating missing `.cursorignore` entries, removing HIGH-risk `permissions.allow` rules after a backup) are safe for `--fix --apply`. A permission that is merely convenient (`pip install *`, `git commit *`) is reported, never removed. Rewriting `AGENTS.md` instructions requires human review (`--fix` defaults to a read-only dry-run plan).
 
 ---
 
@@ -58,11 +58,13 @@ Before building custom checks, mature engineering teams leverage proven open-sou
 
 ### B. Security, Least Privilege & Supply Chain
 
-7. **Enforce secret and credential boundaries via hard harness rules (`permissions.deny`, `.claudeignore`, `.cursorignore`, `PreToolUse`), never via Markdown requests.**
+7. **Enforce secret and credential boundaries via hard harness rules (`permissions.deny`, `.cursorignore`, `PreToolUse`), never via Markdown requests, and commit them.**
+   Claude Code ignores `.claudeignore`; use `Read(**/.env)` deny rules. Rules in a gitignored or `*.local.json` file protect only your machine, not teammates or CI (`SEC-013`).
    *Why:* Directly mitigates **OWASP LLM02 (Sensitive Information Disclosure)** by blocking `.env`, `*.pem`, `*.key`, `~/.ssh/*`, and `~/.aws/*` outside the LLM.
-   *References:* [OWASP Top 10 for LLM Applications 2025](https://genai.owasp.org/llm-top-10/); [Claude Code Settings & Permissions](https://code.claude.com/docs/en/settings).
+   *References:* [OWASP Top 10 for LLM Applications 2025](https://genai.owasp.org/llm-top-10/); [Claude Code Settings & Permissions](https://code.claude.com/docs/en/settings); [Claude Code permissions](https://code.claude.com/docs/en/permissions).
 8. **Never enable wildcard shell execution (`Bash(*)`, `dangerouslySkipPermissions`) in committed repository configs.**
    *Why:* Directly causes **OWASP LLM06 (Excessive Agency)** and **ASI02 (Tool Misuse)**—a single indirect prompt injection in an issue, dependency README, or test fixture becomes arbitrary local code execution.
+   The same applies to rules saved by "Always allow" in `.claude/settings.local.json`: `rm -rf …`, `Read(//Users/<you>/**)`, `python3 -c *`, and `additionalDirectories` such as `~/Library/LaunchAgents` (`SEC-011`, `SEC-012`). An exact rule only re-runs that one command; a rule ending in `*` approves every command that starts the same way.
    *References:* [OWASP Top 10 for Agentic Applications (ASI)](https://genai.owasp.org); [Claude Code Security Docs](https://code.claude.com/docs/en/security).
 9. **Pin third-party MCP server packages and container digests (ban unpinned `npx -y pkg` / `uvx pkg@latest` and plaintext remote `http://` MCP endpoints).**
    *Why:* Prevents **OWASP LLM03 (Supply Chain Vulnerabilities)**, npm/PyPI package hijacks, and MCP "rug-pull" tool mutations.

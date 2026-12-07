@@ -189,6 +189,44 @@ for cmd in allowed_secret_shells:
 
 print("ok   Hook 2 allowed .env.example templates, public keys, and metadata-only checks")
 
+# Grep prints file contents, so a Grep aimed at a secret file is a read of it.
+for grep_input in (
+    {"pattern": ".", "path": ".env"},
+    {"pattern": "KEY", "path": "/app/.env.local"},
+    {"pattern": ".", "glob": ".env*"},
+    {"pattern": ".", "path": "config", "glob": "**/.env"},
+    {"pattern": ".", "glob": "*.{pem,key}"},
+    {"pattern": ".", "glob": ".en?"},
+    {"pattern": ".", "glob": ".e[n]v"},
+    {"pattern": ".", "path": "/Users/x/.aws"},
+    {"pattern": ".", "path": "~/.ssh/"},
+    {"pattern": "PRIVATE", "path": "~", "glob": ".ssh/**"},
+    {"pattern": "PRIVATE", "path": "~", "glob": "**/.ssh/**"},
+    {"pattern": ".", "glob": "**/.aws/credentials"},
+    {"pattern": ".", "glob": ".kube/config"},
+    {"pattern": ".", "glob": "*.[pk]*"},
+    {"pattern": ".", "glob": "[.]e*"},
+):
+    code, out, err = run_claude("Grep", grep_input)
+    assert code == 2 and out == "" and "prohibited" in err, f"Claude Grep failed to block {grep_input}"
+
+for grep_input in (
+    {"pattern": "TODO", "path": "src"},
+    {"pattern": "TODO"},
+    {"pattern": "KEY", "path": ".env.example"},
+    {"pattern": "def ", "glob": "*.py"},
+    {"pattern": ".", "glob": "*.json"},
+    {"pattern": ".", "glob": "*.ts?"},
+    {"pattern": ".", "glob": "src/**/*.p*"},
+):
+    code, out, err = run_claude("Grep", grep_input)
+    assert code == 0 and out == "", f"Claude Grep false-positive on {grep_input}: {err}"
+
+with open(os.path.join(os.path.dirname(guard), "..", "hooks", "hooks.json"), encoding="utf-8") as hf:
+    matchers = [m.get("matcher", "") for m in json.load(hf)["hooks"]["PreToolUse"]]
+assert any("Grep" in m.split("|") for m in matchers), f"PreToolUse matcher must include Grep: {matchers}"
+print("ok   Hook 2 blocked Grep on secret files and globs, and allowed ordinary searches")
+
 # --- 5. Coexistence & Escape-Hatch Toggle Test ---
 # Simulate a developer who ALREADY has a stricter personal git hook (blocking ALL `git push`):
 # When `git push origin feature/x` runs, our hook exits 0 with EMPTY stdout, so the user's hook still blocks it!

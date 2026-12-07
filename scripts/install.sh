@@ -181,6 +181,8 @@ def written_by_us(path, node):
         if path == ("version",):
             return node == 1
         return len(path) == 3 and path[0] == "hooks" and node in our_hook_entries
+    if len(path) == 3 and path[:2] == ("permissions", "deny"):
+        return isinstance(node, str) and node in our_deny_rules
     return len(path) == 2 and our_settings_values.get((path[0], path[1]), object()) == node
 
 
@@ -238,6 +240,7 @@ if not isinstance(data, dict):
 before = copy.deepcopy(data)
 had_ours = False
 our_settings_values = {}
+our_deny_rules = set()
 our_hook_entries = []
 
 if action in ("cursor-hooks-add", "cursor-hooks-remove"):
@@ -310,6 +313,24 @@ elif action == "project-settings-merge":
             if k in existing:
                 had_ours = True
             existing.setdefault(k, v)
+    tmpl_deny = (tmpl.get("permissions") or {}).get("deny") or []
+    if tmpl_deny:
+        perms = data.get("permissions")
+        if perms is None:
+            perms = {}
+            data["permissions"] = perms
+        if not isinstance(perms, dict):
+            raise SystemExit(f"Refusing to modify non-object 'permissions' in {target_file}")
+        deny = perms.get("deny")
+        if deny is None:
+            deny = []
+            perms["deny"] = deny
+        if not isinstance(deny, list):
+            raise SystemExit(f"Refusing to modify non-list 'permissions.deny' in {target_file}")
+        for rule in tmpl_deny:
+            our_deny_rules.add(rule)
+            if rule not in deny:
+                deny.append(rule)
 
 if data != before or (not existed and action != "cursor-hooks-remove"):
     parent = os.path.dirname(os.path.abspath(target_file))

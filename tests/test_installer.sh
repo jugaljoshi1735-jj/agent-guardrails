@@ -296,9 +296,29 @@ PY
 # 3c. --project shows the settings diff with the team's values masked, and refuses a folder that does not exist
 SECRET_REPO=$(mktemp -d)
 mkdir -p "${SECRET_REPO}/.claude"
-echo '{"permissions":{"allow":["Bash(npm test)"]},"env":{"API_TOKEN":"sk-test-SECRET123"}}' > "${SECRET_REPO}/.claude/settings.json"
+echo '{"permissions":{"allow":["Bash(npm test)"],"deny":["Bash(curl DENYSECRET *)"]},"env":{"API_TOKEN":"sk-test-SECRET123"}}' > "${SECRET_REPO}/.claude/settings.json"
 proj_out=$(HOME="$FAKE_HOME" PATH="/usr/bin:/bin" bash "$INSTALLER" --project "$SECRET_REPO" 2>&1)
+rerun_out=$(HOME="$FAKE_HOME" PATH="/usr/bin:/bin" bash "$INSTALLER" --project "$SECRET_REPO" 2>&1)
+python3 - "$SECRET_REPO" "$ROOT_DIR/templates/project-settings.json" <<'PY'
+import glob
+import json
+import sys
+
+repo, tmpl_path = sys.argv[1], sys.argv[2]
+settings = json.load(open(f"{repo}/.claude/settings.json"))
+ours = json.load(open(tmpl_path))["permissions"]["deny"]
+deny = settings["permissions"]["deny"]
+assert deny[0] == "Bash(curl DENYSECRET *)", f"the team's own deny rule must stay first: {deny}"
+assert deny[1:] == ours, f"expected our deny rules appended once, in template order: {deny}"
+assert "Read(**/.env)" in ours and not any(r.startswith("Read(") and ".env.*)" in r for r in ours), \
+    "deny rules must block .env but never .env.* as a whole: deny beats allow, so .env.example would become unreadable"
+assert settings["permissions"]["allow"] == ["Bash(npm test)"]
+assert len(glob.glob(f"{repo}/.claude/settings.json.bak.*")) == 1, "a re-run with nothing missing must not rewrite settings.json"
+PY
 rm -rf "$SECRET_REPO"
+[[ "$proj_out" == *'+ '*'"Read(**/.env)"'* ]] || { echo "FAIL expected the added deny rule as a + line: $proj_out"; exit 1; }
+[[ "$proj_out$rerun_out" != *"DENYSECRET"* ]] || { echo "FAIL printed the team's own deny rule; mask it as ***: $proj_out"; exit 1; }
+[[ "$rerun_out" != *"settings.json.bak."* ]] || { echo "FAIL a re-run rewrote settings.json: $rerun_out"; exit 1; }
 [[ "$proj_out" != *"SECRET123"* ]] || { echo "FAIL settings.json value printed; mask values the installer did not write as ***: $proj_out"; exit 1; }
 [[ "$proj_out" == *'"API_TOKEN": "***"'* ]] || { echo "FAIL expected the neighbouring user value shown as ***: $proj_out"; exit 1; }
 [[ "$proj_out" == *'+ '*'"agent-guardrails@agent-guardrails": true'* ]] || { echo "FAIL expected the added plugin entry as a + line: $proj_out"; exit 1; }

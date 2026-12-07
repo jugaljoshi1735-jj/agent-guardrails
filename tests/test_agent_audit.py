@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import glob
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -16,6 +18,7 @@ if REPO_ROOT not in sys.path:
 from agent_audit.checks import run_audit
 from agent_audit.cli import main
 from agent_audit.models import Severity
+from agent_audit.report import render_markdown
 
 
 class AgentAuditSuiteTests(unittest.TestCase):
@@ -196,7 +199,7 @@ class AgentAuditSuiteTests(unittest.TestCase):
             self.assertEqual(code_dry, 0)
             self.assertIn("Dry-Run Plan", err_dry)
             self.assertFalse(os.access(os.path.join(tmp, ".claude/hooks/pre.sh"), os.X_OK))
-            self.assertFalse(os.path.exists(os.path.join(tmp, ".claudeignore")))
+            self.assertFalse(os.path.exists(os.path.join(tmp, ".cursorignore")))
             with open(os.path.join(tmp, "AGENTS.md"), encoding="utf-8") as af:
                 self.assertIn("\u200b", af.read())
 
@@ -205,7 +208,8 @@ class AgentAuditSuiteTests(unittest.TestCase):
             self.assertEqual(code_apply, 0)
             self.assertIn("Applied safe mechanical fixes", err_apply)
             self.assertTrue(os.access(os.path.join(tmp, ".claude/hooks/pre.sh"), os.X_OK))
-            self.assertTrue(os.path.isfile(os.path.join(tmp, ".claudeignore")))
+            self.assertTrue(os.path.isfile(os.path.join(tmp, ".cursorignore")))
+            self.assertFalse(os.path.exists(os.path.join(tmp, ".claudeignore")), "Claude Code ignores .claudeignore; never create one")
             with open(os.path.join(tmp, "AGENTS.md"), encoding="utf-8") as af2:
                 agents_after = af2.read()
             self.assertNotIn("\u200b", agents_after)
@@ -218,6 +222,7 @@ class AgentAuditSuiteTests(unittest.TestCase):
                 {"matcher": "Bash", "hooks": [{"type": "command", "command": "bash .claude/hooks/pre.sh"}]}
             ]}}))
             agents = self._write(tmp, "AGENTS.md", "# Guide\nfine line\nHidden​char and ‮flip\n")
+            self._write(tmp, ".cursor/rules/style.mdc", "---\nalwaysApply: true\n---\nStyle\n")
             with open(agents, "rb") as f:
                 agents_bytes = f.read()
 
@@ -226,13 +231,14 @@ class AgentAuditSuiteTests(unittest.TestCase):
             self.assertIn(".claude/hooks/pre.sh", err_dry)
             self.assertIn("mode 0644 -> 0755", err_dry)
             self.assertIn("line 3: U+200B, U+202E", err_dry)
+            self.assertIn("`.cursorignore`", err_dry)
             self.assertIn("+ .env", err_dry)
             self.assertNotIn("​", err_dry)
             self.assertNotIn("‮", err_dry)
             self.assertEqual(os.stat(hook).st_mode & 0o777, 0o644)
             with open(agents, "rb") as f:
                 self.assertEqual(f.read(), agents_bytes)
-            self.assertFalse(os.path.exists(os.path.join(tmp, ".claudeignore")))
+            self.assertFalse(os.path.exists(os.path.join(tmp, ".cursorignore")))
 
             code, _, err_apply = self._run_cli([tmp, "--fix", "--apply"])
             self.assertEqual(code, 0)
@@ -242,6 +248,167 @@ class AgentAuditSuiteTests(unittest.TestCase):
             self.assertNotIn("​", err_apply)
             self.assertNotIn("‮", err_apply)
             self.assertEqual(os.stat(hook).st_mode & 0o777, 0o755)
+            self.assertTrue(os.path.isfile(os.path.join(tmp, ".cursorignore")))
+            self.assertFalse(os.path.exists(os.path.join(tmp, ".claudeignore")))
+
+    def _git_init(self, root: str) -> None:
+        subprocess.run(["git", "init", "-q", root], check=True, capture_output=True)
+
+    @staticmethod
+    def _line_of(text: str, value: str) -> int:
+        literal = json.dumps(value)
+        return next(i for i, ln in enumerate(text.split("\n"), start=1) if literal in ln)
+
+    def test_local_permissions_report_exact_lines_and_fix_removes_only_high_risk_entries(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            self._git_init(tmp)
+            self._write(tmp, ".gitignore", ".claude/\n")
+            self._write(tmp, "AGENTS.md", "# Guide\nRun `pytest -q`, then verified-review.\n")
+            # The app's own prompt files: not a coding-agent skill (no frontmatter, not under an agent folder).
+            self._write(tmp, "skills/app/worker/SKILL.md", "# Worker prompt\n" + "Step.\n" * 550)
+            allow = [
+                "Bash(pytest *)",
+                'Bash(python3 -c "print(1)")',
+                "Bash(rm -rf build)",
+                "Read(//Users/dev/**)",
+                "Bash(pip install *)",
+                "Bash(python3 -c ' *)",
+                "Bash(git commit *)",
+            ]
+            settings_text = json.dumps(
+                {"permissions": {"allow": allow, "additionalDirectories": ["/Users/dev/Library/LaunchAgents", "/tmp"]}},
+                indent=2,
+            ) + "\n"
+            settings = self._write(tmp, ".claude/settings.local.json", settings_text)
+
+            from agent_audit.discovery import discover_repository
+
+            self.assertEqual(discover_repository(tmp).skills, [])
+            result = run_audit(tmp)
+            self.assertNotIn("TOK-005", {f.rule_id for f in result.findings})
+
+            sec011 = {f.title: f for f in result.findings if f.rule_id == "SEC-011"}
+            expected = {
+                "Bash(rm -rf build)": Severity.HIGH,
+                "Read(//Users/dev/**)": Severity.HIGH,
+                "Bash(pip install *)": Severity.MEDIUM,
+                "Bash(python3 -c ' *)": Severity.MEDIUM,
+                "Bash(git commit *)": Severity.LOW,
+            }
+            self.assertEqual(len(sec011), len(expected), sorted(sec011))
+            for entry, sev in expected.items():
+                finding = next(f for t, f in sec011.items() if f"`{entry}`" in t)
+                self.assertEqual(finding.severity, sev, entry)
+                self.assertEqual(finding.line, self._line_of(settings_text, entry), entry)
+                self.assertIn("only on this machine", finding.why)
+                self.assertEqual(finding.fix is not None, sev == Severity.HIGH, entry)
+
+            sec012 = [f for f in result.findings if f.rule_id == "SEC-012"]
+            self.assertEqual(len(sec012), 1)
+            self.assertIn("Library/LaunchAgents", sec012[0].title)
+            self.assertEqual(sec012[0].line, self._line_of(settings_text, "/Users/dev/Library/LaunchAgents"))
+
+            report = render_markdown(result)
+            self.assertIn("## 4. Next steps", report)
+            self.assertIn("--fix --apply", report)
+
+            code, _, err_dry = self._run_cli([tmp, "--fix"])
+            self.assertEqual(code, 0)
+            self.assertIn(f'line {self._line_of(settings_text, "Bash(rm -rf build)")}: - "Bash(rm -rf build)"', err_dry)
+            self.assertIn(f'line {self._line_of(settings_text, "Read(//Users/dev/**)")}: - "Read(//Users/dev/**)"', err_dry)
+            self.assertNotIn('- "Bash(pip install *)"', err_dry)
+            with open(settings, encoding="utf-8") as f:
+                self.assertEqual(f.read(), settings_text)
+            self.assertEqual(glob.glob(settings + ".bak.*"), [])
+
+            code, _, err_apply = self._run_cli([tmp, "--fix", "--apply"])
+            self.assertEqual(code, 0)
+            backups = glob.glob(settings + ".bak.*")
+            self.assertEqual(len(backups), 1)
+            self.assertIn("backup: .claude/settings.local.json.bak.", err_apply)
+            with open(backups[0], encoding="utf-8") as f:
+                self.assertEqual(f.read(), settings_text)
+            with open(settings, encoding="utf-8") as f:
+                after = json.load(f)
+            self.assertEqual(
+                after["permissions"]["allow"],
+                [e for e in allow if e not in ("Bash(rm -rf build)", "Read(//Users/dev/**)")],
+            )
+            self.assertEqual(after["permissions"]["additionalDirectories"], ["/Users/dev/Library/LaunchAgents", "/tmp"])
+            rerun = run_audit(tmp)
+            self.assertFalse([f for f in rerun.findings if f.rule_id == "SEC-011" and f.severity == Severity.HIGH])
+
+    def test_permission_rules_match_whole_command_names_and_point_at_the_allow_entry(self) -> None:
+        from agent_audit.checks.security import classify_allow_entry
+        from agent_audit.discovery import json_value_line
+
+        for safe in ("Bash(gitleaks detect *)", "Bash(github-release *)", "Bash(sudoku *)", "Bash(git status:*)"):
+            self.assertIsNone(classify_allow_entry(safe), safe)
+        self.assertEqual(classify_allow_entry("Bash(sudo apt *)")[0], Severity.HIGH)
+        self.assertEqual(classify_allow_entry("Bash(git *)")[0], Severity.MEDIUM)
+        for hidden_behind_option in ("Bash(git -C . *)", "Bash(git --no-pager *)", "Bash(git -c core.pager=cat push *)"):
+            self.assertEqual(classify_allow_entry(hidden_behind_option)[0], Severity.MEDIUM, hidden_behind_option)
+        self.assertEqual(classify_allow_entry("Bash(git -C . commit *)")[0], Severity.LOW)
+
+        text = json.dumps({"permissions": {"deny": ["Bash(rm -rf x)"], "allow": ["Bash(rm -rf x)"]}}, indent=2)
+        self.assertEqual(json_value_line(text, "Bash(rm -rf x)", after_key="allow"), self._line_of(text, "allow") + 1)
+        self.assertEqual(json_value_line('{\n "allow": [\n  "caf\u00e9"\n ]\n}', "caf\u00e9", after_key="allow"), 3)
+
+    def test_only_read_deny_rules_count_as_protection_from_reading_env(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            self._write(tmp, "AGENTS.md", "# Guide\nRun `pytest -q`.\n")
+            self._write(tmp, ".claude/settings.json", json.dumps({"permissions": {"deny": ["Edit(**/.env)", "Bash(rm -rf secrets)"]}}))
+            self.assertIn("SEC-007", {f.rule_id for f in run_audit(tmp).findings}, "an Edit deny does not stop reading .env")
+            self._write(tmp, ".claude/settings.json", json.dumps({"permissions": {"deny": ["Read(**/.env.example)", "Read(./docs/secrets-guide.md)"]}}))
+            self.assertIn("SEC-007", {f.rule_id for f in run_audit(tmp).findings}, "these rules leave .env readable")
+            for protecting in ("Read(**/.env)", "Read(./.env.*)", "Read(**/.env*)", "Read(**/secrets.*)"):
+                self._write(tmp, ".claude/settings.json", json.dumps({"permissions": {"deny": [protecting]}}))
+                self.assertNotIn("SEC-007", {f.rule_id for f in run_audit(tmp).findings}, protecting)
+
+    def test_next_steps_paths_paste_into_a_shell(self) -> None:
+        import shlex
+        from agent_audit.report import _repo_arg
+
+        home = os.path.expanduser("~")
+        for path in (os.path.join(home, "My P"), "/tmp/it's here", os.path.join(home, "plain")):
+            arg = _repo_arg(path)
+            self.assertEqual(os.path.expanduser(shlex.split(arg)[0]) if arg.startswith("~") else shlex.split(arg)[0], path, arg)
+
+    def test_prune_fix_leaves_unparseable_settings_untouched(self) -> None:
+        from agent_audit.autofix import apply_fixes, describe_fix
+        from agent_audit.models import FixAction
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self._write(tmp, ".claude/settings.local.json", "{broken\n")
+            fx = FixAction("prune:x", "Remove", "prune_dangerous_permissions", ".claude/settings.local.json", {"entries": ["Bash(rm -rf x)"]})
+            self.assertEqual(describe_fix(tmp, fx), ["skipped: not valid JSON"])
+            self.assertEqual(apply_fixes(tmp, [fx]), [])
+            with open(path, encoding="utf-8") as f:
+                self.assertEqual(f.read(), "{broken\n")
+            self.assertEqual(glob.glob(path + ".bak.*"), [])
+
+    def test_claudeignore_is_not_secret_protection_and_local_only_protection_is_flagged(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            self._git_init(tmp)
+            self._write(tmp, "AGENTS.md", "# Guide\nRun `pytest -q`.\n")
+            self._write(tmp, ".claudeignore", ".env\n")
+            self._write(tmp, ".env", "DB_PASS=local_dev_only\n")
+
+            sec007 = [f for f in run_audit(tmp).findings if f.rule_id == "SEC-007"]
+            self.assertEqual(len(sec007), 1, "Claude Code ignores .claudeignore, so it is not protection")
+            self.assertIn(".claudeignore", sec007[0].why)
+            self.assertIsNone(sec007[0].fix, "a Claude-only repo gets no ignore-file fix: Claude Code would not read it")
+
+            self._write(tmp, ".claude/settings.json", json.dumps({"permissions": {"deny": ["Read(**/.env)"]}}))
+            rule_ids = {f.rule_id for f in run_audit(tmp).findings}
+            self.assertNotIn("SEC-007", rule_ids)
+            self.assertNotIn("SEC-013", rule_ids)
+
+            self._write(tmp, ".gitignore", ".claude/\n")
+            sec013 = [f for f in run_audit(tmp).findings if f.rule_id == "SEC-013"]
+            self.assertEqual(len(sec013), 1)
+            self.assertEqual(sec013[0].file_path, ".claude/settings.json")
+            self.assertNotIn("install.sh", sec013[0].remediation)
 
     def test_fix_preview_lists_refused_targets_and_counts_lines_like_an_editor(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as outside:
@@ -470,7 +637,7 @@ class AgentAuditSuiteTests(unittest.TestCase):
                     {
                         "dangerouslySkipPermissions": True,
                         "defaultMode": "bypassPermissions",
-                        "permissions": {"allow": ["Bash(*)"]},
+                        "permissions": {"allow": ["Bash(*)"], "additionalDirectories": ["~/.ssh"]},
                         "hooks": {
                             "Stop": [{"hooks": [{"type": "command", "command": ".claude/stop-check.sh"}]}],
                         },
@@ -509,7 +676,7 @@ class AgentAuditSuiteTests(unittest.TestCase):
                 titles_by_rule.setdefault(f.rule_id, set()).add(key)
 
             for expected_id in (
-                "SEC-002", "SEC-003", "SEC-005", "SEC-006", "SEC-008", "SEC-009", "SEC-010", "SEC-011",
+                "SEC-002", "SEC-003", "SEC-005", "SEC-006", "SEC-008", "SEC-009", "SEC-010", "SEC-011", "SEC-012",
                 "TOK-001", "TOK-003", "TOK-004", "TOK-006", "TOK-008", "TOK-009", "TOK-010",
                 "CFG-001", "CFG-005", "CFG-006", "CFG-008", "CFG-009", "CFG-010", "CFG-011",
                 "ENG-005", "ENG-007",
@@ -525,7 +692,6 @@ class AgentAuditSuiteTests(unittest.TestCase):
 
         # AST architecture invariant: every Finding(rule_id=...) across agent_audit/checks/*.py has one canonical title prefix
         import ast
-        import glob
 
         ast_prefixes_by_rule: dict[str, set[str]] = {}
         for check_path in sorted(glob.glob(os.path.join(REPO_ROOT, "agent_audit", "checks", "*.py"))):

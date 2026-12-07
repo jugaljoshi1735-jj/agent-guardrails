@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import json
 import os
 import re
+import subprocess
 from typing import Any
 
 SKIP_DIRS = {
@@ -35,6 +37,9 @@ ALWAYS_ON_BASENAMES = {
 }
 
 
+AGENT_SKILL_ROOTS = (".claude", ".cursor", "cursor", ".agents", ".agent", ".gemini", ".github", ".windsurf", ".cline")
+
+
 def is_within(path: str, root: str) -> bool:
     return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
 
@@ -44,6 +49,38 @@ def estimate_tokens(text: str) -> int:
         return 0
     # Empirical average across mixed English prose + code identifiers/paths (~3.8 chars/token)
     return max(1, int(round(len(text) / 3.8)))
+
+
+def json_value_line(text: str, value: str, after_key: str | None = None) -> int:
+    """1-based line of the JSON string literal `value`, searching from the line of `after_key` when given.
+
+    Falls back to the whole file, then to 1 when the value isn't on one line.
+    """
+    lines = text.split("\n")
+    literals = {json.dumps(value), json.dumps(value, ensure_ascii=False)}
+    start = 0
+    if after_key is not None:
+        key_re = re.compile(re.escape(json.dumps(after_key)) + r"\s*:")
+        start = next((i for i, ln in enumerate(lines) if key_re.search(ln)), 0)
+    for begin in (start, 0):
+        for idx in range(begin, len(lines)):
+            if any(lit in lines[idx] for lit in literals):
+                return idx + 1
+    return 1
+
+
+def is_agent_skill(rel: str, text: str) -> bool:
+    """A SKILL.md is a coding-agent skill if it sits in an agent's skills folder or declares Agent Skills frontmatter.
+
+    Applications also keep their own prompts in files named SKILL.md; those must not be audited as agent skills.
+    """
+    parts = rel.split("/")
+    if parts[0] in AGENT_SKILL_ROOTS and "skills" in parts[1:-1]:
+        return True
+    if "plugins/" in rel and "/skills/" in rel:
+        return True
+    fm, _, has_fm = parse_frontmatter(text)
+    return has_fm and bool(fm.get("name") or fm.get("description"))
 
 
 def parse_frontmatter(text: str) -> tuple[dict[str, Any], str, bool]:
@@ -114,6 +151,7 @@ class RepoInventory:
     hook_scripts: list[str] = field(default_factory=list)
     ci_workflows: list[str] = field(default_factory=list)
     all_agent_files: list[str] = field(default_factory=list)
+    _ignored_cache: dict[str, bool] = field(default_factory=dict, repr=False)
 
     def read_text(self, rel_path: str) -> str:
         full = os.path.join(self.repo_root, rel_path)
@@ -122,6 +160,22 @@ class RepoInventory:
 
     def abs_path(self, rel_path: str) -> str:
         return os.path.join(self.repo_root, rel_path)
+
+    def is_local_only(self, rel_path: str) -> bool:
+        """True when the file stays on this machine: a *.local.json settings file, or one git ignores."""
+        if rel_path.endswith(".local.json"):
+            return True
+        if rel_path not in self._ignored_cache:
+            try:
+                proc = subprocess.run(
+                    ["git", "-C", self.repo_root, "check-ignore", "-q", "--", rel_path],
+                    capture_output=True,
+                    timeout=10,
+                )
+                self._ignored_cache[rel_path] = proc.returncode == 0
+            except (OSError, subprocess.TimeoutExpired):
+                self._ignored_cache[rel_path] = False
+        return self._ignored_cache[rel_path]
 
 
 def discover_repository(repo_root: str) -> RepoInventory:
@@ -217,6 +271,8 @@ def discover_repository(repo_root: str) -> RepoInventory:
 
             # Skills
             if fname == "SKILL.md":
+                if not is_agent_skill(rel, inv.read_text(rel)):
+                    continue
                 if parts[0] == ".claude" or "plugins/" in rel:
                     inv.ecosystems.add("Claude Code")
                 elif parts[0] in (".cursor", "cursor"):

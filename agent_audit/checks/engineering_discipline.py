@@ -79,7 +79,7 @@ def check_engineering_discipline(inv: RepoInventory) -> list[Finding]:
                 line=None,
                 why="Neither an agent `Stop` verification hook (`.claude/agent-check.sh`), `.pre-commit-config.yaml`, nor `.husky/` was found.",
                 impact="Relying purely on prompt prose lets agents finish tasks with broken tests, lint errors, or temporal diff comments.",
-                remediation="Add `.claude/agent-check.sh` (via `agent-guardrails/scripts/install.sh --project .`) or configure pre-commit hooks.",
+                remediation="Run `bash ~/.agent-guardrails/scripts/install.sh --project .` (adds `.claude/agent-check.sh`) or configure pre-commit hooks.",
             )
         )
 
@@ -98,7 +98,7 @@ def check_engineering_discipline(inv: RepoInventory) -> list[Finding]:
                 line=None,
                 why="No repo-level `PreToolUse` / `beforeShellExecution` hook or `permissions.deny` rule blocks `git reset --hard`, `git push --force`, or `--no-verify`.",
                 impact="Unless protected by user-global `agent-guardrails`, an agent stuck on a failing hook can wipe uncommitted work or bypass checks.",
-                remediation="Enable `agent-guardrails` (`install.sh --project .`) or add `Bash(git push --force:*)` / `Bash(git reset --hard:*)` to `.claude/settings.json` `permissions.deny`.",
+                remediation="Run `bash ~/.agent-guardrails/scripts/install.sh --project .` or add `Bash(git push --force *)` / `Bash(git reset --hard *)` to `.claude/settings.json` `permissions.deny`.",
             )
         )
 

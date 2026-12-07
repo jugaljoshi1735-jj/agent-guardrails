@@ -53,7 +53,7 @@ class Category(str, Enum):
 class FixAction:
     fix_id: str
     description: str
-    kind: str  # "chmod_exec" | "strip_invisible_unicode" | "ensure_ai_ignore"
+    kind: str  # "chmod_exec" | "strip_invisible_unicode" | "ensure_ai_ignore" | "prune_dangerous_permissions"
     target_path: str
     payload: dict[str, Any] = field(default_factory=dict)
 

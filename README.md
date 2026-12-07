@@ -57,7 +57,7 @@ cd your-repo && bash ~/.agent-guardrails/scripts/install.sh --project .    # add
 
 The folder must already exist. This adds, without overwriting anything already there:
 
-- the plugin entry in `.claude/settings.json`, so teammates are offered it;
+- the plugin entry in `.claude/settings.json`, so teammates are offered it, and deny rules that stop any agent session from reading `.env` or running `git reset --hard` / `git push --force` (your own rules stay; `.env.example` stays readable);
 - `.cursor/rules/agent-guardrails.mdc`;
 - a starter `.claude/agent-check.sh` for the pre-stop check (lint and tests for Python, Node, Go or Gradle, or your `make agent-check` target). Edit it to fit the repo and keep it under a minute.
 
@@ -67,11 +67,14 @@ Commit the files.
 
 ```bash
 agent-audit .                                # report and 0–100 score: security, token cost, hooks, discipline
-agent-audit . --fix                          # preview each safe fix: file, mode change, hidden characters, lines to add
-agent-audit . --fix --apply                  # chmod +x hooks, strip hidden Unicode, add secret patterns to .claudeignore
+agent-audit . --fix                          # preview each safe fix: file, line, and exactly what changes
+agent-audit . --fix --apply                  # chmod +x hooks, strip hidden Unicode, add .cursorignore, remove HIGH-risk permissions
 agent-audit . --format sarif -o audit.sarif --fail-on high    # CI gate (Markdown, JSON or SARIF)
 ```
 
+- Each finding points at its file and line, including the permission rules Claude Code saved when you chose "Always allow". `--fix --apply` removes only the HIGH-risk ones (`rm -rf`, `sudo`, your whole home folder, `--yolo`), after copying the file to `<file>.bak.<time>`; convenient ones such as `pip install *` are listed for you to decide.
+- The report ends with **Next steps**: the commands to run, and what is left to review by hand.
+- Claude Code ignores `.claudeignore`, so the audit doesn't count it. Keep agents out of `.env` with `Read` deny rules (`--project .` adds them) or the plugin's hook.
 - `--external-tools` also runs `shellcheck` and `gitleaks` if they are installed. If either cannot finish, the report says so, and `--fail-on` or `--min-score` fails rather than passing silently.
 - The installer links the CLI into `~/.local/bin` and tells you if that folder is not on your `PATH`. Until it is, run `~/.agent-guardrails/bin/agent-audit`.
 - [docs/best-practices-top-20.md](./docs/best-practices-top-20.md) explains the practices behind each check.
@@ -93,6 +96,7 @@ If both are set, `AG_CROSS_REVIEW_CMD` wins. The command can also go in `~/.conf
 ## Safe with your existing setup
 
 - Never edits your `CLAUDE.md`, `settings.json`, rules or skills. Everything it adds is namespaced (`agent-guardrails:*` in Claude Code, `agent-guardrails-*` in Cursor).
+- `agent-audit --fix --apply` changes a settings file only to remove HIGH-risk `permissions.allow` rules, and backs it up first.
 - `~/.cursor/hooks.json` and a project's `.claude/settings.json` are merged: your entries stay, a timestamped backup is kept and its path printed, and a malformed file is left untouched.
 - The hooks allow an action by exiting quietly, so your own stricter hooks and `permissions.deny` rules still apply. To turn off one guard, set `AG_DISABLE_GIT_GUARD=1` or `AG_DISABLE_SECRET_GUARD=1`.
 - Install and upgrade never delete your files. In Claude Code the plugin loads the rules at session start; if an older install left the same rules in `~/.claude/rules/agent-guardrails.md`, that file is kept and only its duplicate text is cleared (a copy goes to `~/.claude/backups/agent-guardrails/`). The installer writes the rules there only when the `claude` CLI is unavailable.

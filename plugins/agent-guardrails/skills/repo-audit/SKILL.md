@@ -42,5 +42,5 @@ Do not blindly dump raw JSON. Inspect flagged files to confirm repository intent
 - Present the 4-pillar score summary, prioritized findings (`file:line`), and the dry-run auto-fix preview.
 - **Never run `--fix --apply` or edit repository instruction files without explicit user approval.**
 - Once approved:
-  - Run `agent-audit . --fix --apply` for safe mechanical repairs (`chmod +x`, stripping hidden zero-width Unicode, adding `.claudeignore`/`.cursorignore` secret exclusions).
+  - Run `agent-audit . --fix --apply` for safe mechanical repairs (`chmod +x`, stripping hidden zero-width Unicode, adding `.cursorignore` secret exclusions, removing HIGH-risk `permissions.allow` rules after a backup).
   - Perform surgical, human-approved edits for prose/token consolidation, then re-run `agent-audit .` to verify the improved score.

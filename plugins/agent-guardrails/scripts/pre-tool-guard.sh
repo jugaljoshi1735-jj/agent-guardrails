@@ -8,6 +8,7 @@
 #      .env.example / .sample / .template / .schema templates)
 exec python3 -c '
 from __future__ import annotations
+import fnmatch
 import json
 import os
 import re
@@ -105,6 +106,45 @@ def is_secret_path(path_str: str) -> bool:
     if SECRET_FILE_RE.match(b):
         return True
     return False
+
+
+def expand_braces(pattern: str) -> list[str]:
+    m = re.search(r"\{([^{}]*)\}", pattern)
+    if not m:
+        return [pattern]
+    out: list[str] = []
+    for alt in m.group(1).split(","):
+        out.extend(expand_braces(pattern[: m.start()] + alt + pattern[m.end():]))
+    return out
+
+
+SECRET_NAME_SAMPLES = (".env", ".env.local", ".env.production", ".pem", ".key", "id_rsa", "id_ed25519", ".npmrc", ".netrc")
+CREDENTIAL_DIRS = (".ssh", ".aws", ".gnupg", ".kube")
+
+
+def glob_names_secret(pattern: str) -> bool:
+    # A glob selects secrets if a file name it can match is one: try it with each * removed and filled in,
+    # and match ?/[...] patterns against typical secret names.
+    for alt in expand_braces(pattern.strip()):
+        segments = [seg for seg in alt.strip("/").split("/") if seg]
+        # A credential folder anywhere in the glob selects its files (`**/.ssh/**`, `.aws/credentials`).
+        if any(seg.lower() in CREDENTIAL_DIRS for seg in segments) or is_secret_path(alt.replace("*", "x")):
+            return True
+        name = segments[-1] if segments else ""
+        if not name or name in ("*", "**"):
+            continue
+        if any(is_secret_path(c) for c in {name, name.replace("*", ""), name.replace("*", "x")} if c):
+            return True
+        if ("?" in name or "[" in name) and any(
+            fnmatch.fnmatchcase(s, pat) for s in SECRET_NAME_SAMPLES for pat in (name, name.replace("*", ""))
+        ):
+            return True
+    return False
+
+
+def is_credential_dir(path_str: str) -> bool:
+    cleaned = os.path.expanduser(path_str.strip().strip("\"\x27")).replace("\\", "/").rstrip("/")
+    return os.path.basename(cleaned).lower() in CREDENTIAL_DIRS
 
 
 def extract_subshells(cmd: str) -> list[str]:
@@ -624,6 +664,15 @@ else:
             if is_secret_path(fp):
                 action_word = "Reading" if tool_name == "Read" else "Modifying"
                 deny(f"{action_word} protected secret/credential file ({fp}) is prohibited. Use .env.example instead.")
+        allow()
+
+    if tool_name == "Grep":
+        # Grep prints matching lines, so aiming it at a secret file reads that file.
+        if secret_guard_on:
+            gpath = str(tool_input.get("path") or "")
+            gglob = str(tool_input.get("glob") or "")
+            if is_secret_path(gpath) or is_credential_dir(gpath) or (gglob and glob_names_secret(gglob)):
+                deny(f"Searching protected secret/credential files ({gpath or gglob}) is prohibited. Use .env.example instead.")
         allow()
 
     if tool_name == "Bash":

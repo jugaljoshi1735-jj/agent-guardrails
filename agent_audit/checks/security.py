@@ -4,7 +4,7 @@ import json
 import os
 import re
 from agent_audit.autofix import INVISIBLE_UNICODE_RE
-from agent_audit.discovery import RepoInventory
+from agent_audit.discovery import RepoInventory, json_value_line
 from agent_audit.models import Category, Finding, FixAction, Severity
 
 SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
@@ -42,6 +42,100 @@ WILDCARD_ALLOW_PATTERNS = {
     "edit(*)",
     "*",
 }
+
+PERMISSION_RULE_RE = re.compile(r"^(Bash|Read|Edit|Write)\((.*)\)$", re.DOTALL)
+RM_RECURSIVE_FORCE_RE = re.compile(r"\brm\s+(?:-[a-zA-Z]*(?:[rR][a-zA-Z]*f|f[a-zA-Z]*[rR])\b|-[rR]\s+-f\b|-f\s+-[rR]\b)")
+INTERPRETER_ANY_CODE_RE = re.compile(r"^(?:\S*/)?(?:python[\d.]*|node|bash|sh|zsh|ruby|perl)(?:\s+-[ce]\b|\s*:?\*$)")
+GIT_DISCARDING_SUBCOMMANDS = {"reset", "checkout", "clean", "rm", "restore", "push", "branch"}
+PACKAGE_INSTALL_RE = re.compile(r"(?:^|/|\s)(?:pip3?|brew|npm)\s+install\b")
+HOME_ROOT_PATH_RE = re.compile(r"^(?://(?:Users|home)/[^/]+|~)(?:/\*\*)?/?$|^//\*\*$")
+CREDENTIAL_PATH_RE = re.compile(r"(?:^|/)\.(?:ssh|aws|gnupg|kube)(?:/|\*|$)")
+OUTSIDE_SENSITIVE_PATH_RE = re.compile(r"^//Volumes(?:/|$)|/Downloads(?:/|$)|/\.Trash(?:/|$)|/Library/LaunchAgents(?:/|$)")
+SENSITIVE_EXTRA_DIR_RE = re.compile(
+    r"(?:^|/)Library/Launch(?:Agents|Daemons)/?$|(?:^|/)\.(?:ssh|aws|gnupg|kube)/?$|^(?:/Users/[^/]+|/home/[^/]+|~)/?$"
+)
+MAX_ENTRY_IN_TITLE = 90
+
+
+def classify_allow_entry(entry: str) -> tuple[Severity, str] | None:
+    """Risk of one `permissions.allow` rule, or None when it is safe to keep.
+
+    A rule ending in `*)` is a prefix wildcard. An exact rule only re-runs that same command, so it
+    is flagged only when that command itself destroys data or switches permission checks off.
+    """
+    norm = entry.strip().lower().replace(" ", "")
+    if norm in WILDCARD_ALLOW_PATTERNS or norm.startswith("bash(*"):
+        return Severity.HIGH, "pre-approves any command or edit"
+    m = PERMISSION_RULE_RE.match(entry.strip())
+    if not m:
+        return None
+    tool, inner = m.group(1), m.group(2).strip()
+    wildcard = entry.strip().endswith("*)")
+
+    if tool == "Bash":
+        if re.match(r"sudo(?:\s|:|$)", inner):
+            return Severity.HIGH, "runs commands as root without asking"
+        if RM_RECURSIVE_FORCE_RE.search(inner) or (wildcard and re.match(r"rm\b", inner)):
+            return Severity.HIGH, "deletes files and folders without asking"
+        if "--dangerously-skip-permissions" in inner or "--yolo" in inner:
+            return Severity.HIGH, "runs an agent with its permission checks switched off"
+        if not wildcard:
+            return None
+        if INTERPRETER_ANY_CODE_RE.match(inner):
+            return Severity.MEDIUM, "runs any code the agent writes, with no prompt"
+        if re.match(r"git(?=\s|:|$)", inner):
+            sub = _git_subcommand(inner)
+            if sub == "*" or sub in GIT_DISCARDING_SUBCOMMANDS:
+                return Severity.MEDIUM, "can discard uncommitted work or rewrite shared history (`--hard`, `--force`, `-D`)"
+            if sub == "commit":
+                return Severity.LOW, "also allows `git commit --no-verify`, which skips the repo's hooks"
+        if PACKAGE_INSTALL_RE.search(inner):
+            return Severity.MEDIUM, "installs any package, unpinned, with no prompt"
+        return None
+
+    if HOME_ROOT_PATH_RE.match(inner) or CREDENTIAL_PATH_RE.search(inner):
+        return Severity.HIGH, f"lets the agent {tool.lower()} your whole home folder or credential files (`~/.ssh`, `~/.aws`)"
+    if OUTSIDE_SENSITIVE_PATH_RE.search(inner):
+        return Severity.MEDIUM, f"lets the agent {tool.lower()} personal folders outside the repository"
+    return None
+
+
+def _git_subcommand(command: str) -> str:
+    """The git subcommand a rule allows, past global options such as `-C <dir>` and `--no-pager`; `*` if any."""
+    tokens = command[3:].replace(":*", " *").split()
+    i = 0
+    while i < len(tokens) and tokens[i].startswith("-"):
+        i += 2 if tokens[i] in ("-C", "-c") else 1
+    if i >= len(tokens):
+        return "*"
+    return tokens[i].rstrip(":*") or "*"
+
+
+SECRET_DENY_TARGET_RE = re.compile(r"(?:^|/)(?:\.env(?:$|\.|\*)|secrets(?:$|\.|\*))")
+TEMPLATE_SUFFIXES = (".example", ".sample", ".template")
+
+
+def _deny_protects_secrets(rule: str) -> bool:
+    """True for a `Read(...)` deny rule whose target is `.env*` or `secrets*` (not a template such as `.env.example`)."""
+    m = PERMISSION_RULE_RE.match(rule.strip())
+    if not m or m.group(1) != "Read":
+        return False
+    target = m.group(2).strip()
+    return bool(SECRET_DENY_TARGET_RE.search(target)) and not target.endswith(TEMPLATE_SUFFIXES)
+
+
+def _scope_note(inv: RepoInventory, rel: str) -> str:
+    if inv.is_local_only(rel):
+        return (
+            f"`{rel}` stays on this machine (usually written by Claude Code's \"Always allow\"), "
+            "so this applies only on this machine."
+        )
+    return f"`{rel}` is committed, so this applies to everyone who clones the repository."
+
+
+def _short(entry: str) -> str:
+    return entry if len(entry) <= MAX_ENTRY_IN_TITLE else entry[: MAX_ENTRY_IN_TITLE - 1] + "…"
+
 
 REMOTE_PIPE_SH_RE = re.compile(r"\b(?:curl|wget)\b[^\n|]*\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b")
 
@@ -143,7 +237,7 @@ def check_security(inv: RepoInventory) -> list[Finding]:
                 )
 
     # 3. Settings permissions & excessive agency checks
-    has_secret_deny = False
+    secret_deny_files: list[str] = []
     for srel in inv.settings_files:
         txt = inv.read_text(srel)
         try:
@@ -162,7 +256,7 @@ def check_security(inv: RepoInventory) -> list[Finding]:
                         severity=Severity.CRITICAL,
                         category=Category.SECURITY,
                         file_path=srel,
-                        line=1,
+                        line=json_value_line(txt, dangerous_key),
                         why=f"`{srel}` disables interactive permission gates across the repository.",
                         impact="Grants unconstrained shell and filesystem agency—any prompt injection becomes arbitrary code execution (OWASP LLM06 / ASI02).",
                         remediation=f"Remove `{dangerous_key}` from `{srel}` and grant narrow command/tool allowlists instead.",
@@ -180,7 +274,7 @@ def check_security(inv: RepoInventory) -> list[Finding]:
                     severity=Severity.CRITICAL,
                     category=Category.SECURITY,
                     file_path=srel,
-                    line=1,
+                    line=json_value_line(txt, "bypassPermissions"),
                     why=f"`{srel}` configures the agent to bypass permission checks by default.",
                     impact="Exposes developer SSH keys, cloud sessions, and local databases to unreviewed tool execution.",
                     remediation=f"Remove `bypassPermissions` from `{srel}`.",
@@ -191,31 +285,67 @@ def check_security(inv: RepoInventory) -> list[Finding]:
             allow_list = perms_dict.get("allow", [])
             if isinstance(allow_list, list):
                 for entry in allow_list:
-                    norm = str(entry).strip().lower().replace(" ", "")
-                    if norm in WILDCARD_ALLOW_PATTERNS or norm.startswith(("bash(*", "bash(sudo", "bash(rm-rf")):
+                    if not isinstance(entry, str):
+                        continue
+                    risk = classify_allow_entry(entry)
+                    if risk is None:
+                        continue
+                    sev, reason = risk
+                    findings.append(
+                        Finding(
+                            rule_id="SEC-011",
+                            title=f"Risky permission in `permissions.allow`: `{_short(entry)}`",
+                            severity=sev,
+                            category=Category.SECURITY,
+                            file_path=srel,
+                            line=json_value_line(txt, entry, after_key="allow"),
+                            why=f"This rule {reason}. {_scope_note(inv, srel)}",
+                            impact="Violates Least Privilege (OWASP LLM06): a confused or prompt-injected agent can use it without anyone being asked.",
+                            remediation=(
+                                f"Remove it from `{srel}` (`agent-audit --fix --apply` removes HIGH-risk rules after a backup), "
+                                "or replace it with a narrower rule such as `Bash(pytest *)`."
+                                if sev == Severity.HIGH
+                                else f"Remove it from `{srel}` if you no longer need it, or narrow it to the exact command you run."
+                            ),
+                            fix=FixAction(
+                                fix_id=f"prune-permissions:{srel}",
+                                description="Remove HIGH-risk rules from `permissions.allow` (a backup is kept)",
+                                kind="prune_dangerous_permissions",
+                                target_path=srel,
+                                payload={"entries": [entry]},
+                            )
+                            if sev == Severity.HIGH
+                            else None,
+                        )
+                    )
+            extra_dirs = perms_dict.get("additionalDirectories", [])
+            if isinstance(extra_dirs, list):
+                for extra in extra_dirs:
+                    if isinstance(extra, str) and SENSITIVE_EXTRA_DIR_RE.search(extra.rstrip("/") or "/"):
                         findings.append(
                             Finding(
-                                rule_id="SEC-011",
-                                title=f"Dangerous or wildcard permission `{entry}` in `permissions.allow`",
-                                severity=Severity.HIGH,
+                                rule_id="SEC-012",
+                                title=f"`additionalDirectories` gives the agent `{extra}`",
+                                severity=Severity.MEDIUM,
                                 category=Category.SECURITY,
                                 file_path=srel,
-                                line=1,
-                                why=f"`{srel}` pre-approves unrestricted `{entry}` without command prefix scoping.",
-                                impact="Violates Least Privilege (OWASP LLM06), letting the agent run destructive or network-exfiltration commands unattended.",
-                                remediation=f"Scope `permissions.allow` in `{srel}` to specific safe commands (e.g., `Bash(pytest:*)`, `Bash(npm test)`).",
+                                line=json_value_line(txt, extra, after_key="additionalDirectories"),
+                                why=f"The folder holds credentials or programs that start at login. {_scope_note(inv, srel)}",
+                                impact="The agent can read it and, with edit permission, plant a launch agent or change credentials.",
+                                remediation=f"Remove `{extra}` from `additionalDirectories` in `{srel}` and add the one subfolder you need, if any.",
                             )
                         )
             deny_list = perms_dict.get("deny", [])
             if isinstance(deny_list, list):
-                joined_deny = " ".join(str(x).lower() for x in deny_list)
-                if ".env" in joined_deny or "secrets" in joined_deny:
-                    has_secret_deny = True
+                # Only a Read rule stops an agent reading the file; Edit/Bash deny rules leave it readable.
+                if any(isinstance(rule, str) and _deny_protects_secrets(rule) for rule in deny_list):
+                    secret_deny_files.append(srel)
 
     # 4. MCP server supply-chain & transport security
     for mrel in [*inv.mcp_configs, *inv.settings_files]:
+        mrel_text = inv.read_text(mrel)
         try:
-            data = json.loads(inv.read_text(mrel))
+            data = json.loads(mrel_text)
         except Exception:
             continue
         if not isinstance(data, dict) or not isinstance(data.get("mcpServers"), dict):
@@ -234,7 +364,7 @@ def check_security(inv: RepoInventory) -> list[Finding]:
                         severity=Severity.HIGH,
                         category=Category.SECURITY,
                         file_path=mrel,
-                        line=1,
+                        line=json_value_line(mrel_text, sname),
                         why=f"`{mrel}` connects MCP server `{sname}` over plaintext HTTP (`{url}`).",
                         impact="Exposes tool payloads, source code snippets, and auth headers to network interception and MITM tool poisoning.",
                         remediation=f"Switch `{sname}` in `{mrel}` to `https://`.",
@@ -259,7 +389,7 @@ def check_security(inv: RepoInventory) -> list[Finding]:
                                 severity=Severity.MEDIUM,
                                 category=Category.SECURITY,
                                 file_path=mrel,
-                                line=1,
+                                line=json_value_line(mrel_text, sname),
                                 why=f"MCP server `{sname}` executes `{os.path.basename(cmd)} {pkg}` without an immutable version pin.",
                                 impact="Exposes developers to supply-chain package takeovers and silent MCP tool-definition rug pulls (OWASP LLM03).",
                                 remediation=f"Pin `{pkg}` to an explicit verified version (e.g., `{pkg}@1.0.0`) in `{mrel}`.",
@@ -267,11 +397,11 @@ def check_security(inv: RepoInventory) -> list[Finding]:
                         )
 
     # 5. Hook script unsafe execution (`curl | sh`, unguarded `eval` on stdin/tool args)
-    has_secret_hook = False
+    secret_hook_files: list[str] = []
     for hrel in inv.hook_scripts:
         txt = inv.read_text(hrel)
         if "is_secret_path" in txt or ("secret" in txt.lower() and ".env" in txt):
-            has_secret_hook = True
+            secret_hook_files.append(hrel)
 
         lines = txt.splitlines()
         for idx, ln in enumerate(lines, start=1):
@@ -308,39 +438,83 @@ def check_security(inv: RepoInventory) -> list[Finding]:
                         )
                     )
 
-    # 6. Secret file exposure check (.env / .claudeignore / .cursorignore / PreToolUse guard)
-    has_ai_ignore_secret = False
+    # 6. Secret file exposure check. Claude Code ignores `.claudeignore` (it honours only `Read` deny
+    # rules and hooks); Cursor honours `.cursorignore`; other agents get the benefit of any ignore file.
+    ignore_files_with_env: dict[str, list[str]] = {}
     for irel in inv.ignore_files:
-        if os.path.basename(irel) == ".gitignore":
+        base = os.path.basename(irel)
+        if base == ".gitignore":
             continue
-        itxt = inv.read_text(irel)
-        if ".env" in itxt:
-            has_ai_ignore_secret = True
+        if ".env" in inv.read_text(irel):
+            ignore_files_with_env.setdefault(base, []).append(irel)
 
+    guards_for: dict[str, list[str]] = {
+        "Claude Code": [*secret_deny_files, *secret_hook_files],
+        "Cursor": [*ignore_files_with_env.get(".cursorignore", []), *secret_hook_files],
+    }
+    any_guard = [*secret_deny_files, *secret_hook_files, *(f for files in ignore_files_with_env.values() for f in files)]
     env_files_present = any(
         os.path.exists(os.path.join(inv.repo_root, cand))
         for cand in (".env", ".env.local", ".env.example", ".release.env")
     )
-    if (env_files_present or inv.ecosystems) and not (has_secret_deny or has_secret_hook or has_ai_ignore_secret):
-        target_ignore = ".cursorignore" if "Cursor" in inv.ecosystems and "Claude Code" not in inv.ecosystems else ".claudeignore"
+    unprotected = [tool for tool, guards in guards_for.items() if tool in inv.ecosystems and not guards]
+    if not unprotected and not any_guard and (env_files_present or inv.ecosystems):
+        unprotected = ["your coding agents"]
+
+    if unprotected:
+        claudeignore_note = (
+            " A `.claudeignore` exists, but Claude Code ignores that file; only `Read` deny rules and hooks stop it."
+            if "Claude Code" in unprotected and ".claudeignore" in ignore_files_with_env
+            else ""
+        )
+        cursor_fix = "Cursor" in unprotected
         findings.append(
             Finding(
                 rule_id="SEC-007",
-                title="No deterministic AI secret-read boundary (`.claudeignore` / `.cursorignore` / secret hook / `permissions.deny`)",
+                title=f"No working AI secret-read boundary for {' and '.join(unprotected)}",
                 severity=Severity.MEDIUM,
                 category=Category.SECURITY,
-                file_path=target_ignore,
+                file_path=".claude/settings.json" if "Claude Code" in unprotected else ".cursorignore",
                 line=None,
-                why="`.gitignore` prevents Git commits of `.env`, but coding agents can still read local `.env` and `*.pem` files into cloud LLM context.",
-                impact="Local developer API keys, DB URLs, and tokens can be ingested into external model context windows (OWASP LLM02).",
-                remediation=f"Add `.env*` / `*.pem` / `secrets.*` patterns to `{target_ignore}` (and `.cursorignore`), configure `permissions.deny`, or enable `agent-guardrails` pre-tool secret hooks.",
-                fix=FixAction(
-                    fix_id=f"ensure-ignore:{target_ignore}",
-                    description=f"Create/update `{target_ignore}` with standard `.env*`, `*.pem`, `*.key`, and `secrets.*` exclusions",
-                    kind="ensure_ai_ignore",
-                    target_path=target_ignore,
+                why=(
+                    f"Nothing in the repository stops {' or '.join(unprotected)} from reading `.env` and key files.{claudeignore_note}"
+                    " (A user-wide guard such as the agent-guardrails plugin may still protect this machine.)"
                 ),
+                impact="Local developer API keys, DB URLs, and tokens can be ingested into external model context windows (OWASP LLM02).",
+                remediation=(
+                    "Run `bash ~/.agent-guardrails/scripts/install.sh --project .` (adds `Read(**/.env)` deny rules to `.claude/settings.json`), "
+                    "or add those rules yourself"
+                    + ("; for Cursor, `agent-audit --fix --apply` writes `.cursorignore`." if cursor_fix else ".")
+                ),
+                fix=FixAction(
+                    fix_id="ensure-ignore:.cursorignore",
+                    description="Create/update `.cursorignore` with standard `.env*`, `*.pem`, `*.key`, and `secrets.*` exclusions",
+                    kind="ensure_ai_ignore",
+                    target_path=".cursorignore",
+                )
+                if cursor_fix
+                else None,
             )
         )
+    else:
+        working = [g for tool, guards in guards_for.items() if tool in inv.ecosystems for g in guards] or any_guard
+        if working and all(inv.is_local_only(g) for g in working):
+            first = sorted(set(working))[0]
+            findings.append(
+                Finding(
+                    rule_id="SEC-013",
+                    title="Secret-read protection exists only in files that are not committed",
+                    severity=Severity.LOW,
+                    category=Category.SECURITY,
+                    file_path=first,
+                    line=None,
+                    why=f"Every rule that keeps agents away from `.env` is in a gitignored or `*.local.json` file (`{first}`).",
+                    impact="Teammates and CI runners that clone the repository get no protection.",
+                    remediation=(
+                        f"Commit `{first}`: if `.gitignore` excludes its folder, add `!{first}` after that line. "
+                        "Keep personal permissions in `.claude/settings.local.json`."
+                    ),
+                )
+            )
 
     return findings
