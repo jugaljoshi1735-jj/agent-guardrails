@@ -7,6 +7,7 @@ from agent_audit.discovery import (
     RepoInventory,
     estimate_tokens,
     extract_referenced_repo_paths,
+    is_within,
     parse_frontmatter,
 )
 from agent_audit.models import Category, Finding, Severity, TokenBreakdown
@@ -50,7 +51,7 @@ def check_token_efficiency(inv: RepoInventory) -> tuple[list[Finding], TokenBrea
         for m in AT_IMPORT_RE.finditer(unfenced_txt):
             imp = m.group(1)
             imp_abs = os.path.realpath(os.path.join(os.path.dirname(inv.abs_path(rel)), imp))
-            if not (imp_abs == real_root or imp_abs.startswith(real_root + os.sep)):
+            if not is_within(imp_abs, real_root):
                 continue
             if os.path.isfile(imp_abs):
                 with open(imp_abs, "r", encoding="utf-8", errors="replace") as f:
@@ -286,7 +287,7 @@ def check_token_efficiency(inv: RepoInventory) -> tuple[list[Finding], TokenBrea
     if len(non_local_mem) > 3:
         findings.append(
             Finding(
-                rule_id="TOK-006",
+                rule_id="TOK-008",
                 title=f"Fragmented repository memory architecture ({len(non_local_mem)} committed memory files)",
                 severity=Severity.MEDIUM,
                 category=Category.TOKEN_EFFICIENCY,
@@ -309,8 +310,10 @@ def check_token_efficiency(inv: RepoInventory) -> tuple[list[Finding], TokenBrea
         for cand, line_no in extract_referenced_repo_paths(txt):
             if cand in reported_paths:
                 continue
-            full_from_root = inv.abs_path(cand)
-            full_from_dir = os.path.join(base_dir, cand)
+            full_from_root = os.path.normpath(inv.abs_path(cand))
+            full_from_dir = os.path.normpath(os.path.join(base_dir, cand))
+            if not any(is_within(p, inv.repo_root) for p in (full_from_root, full_from_dir)):
+                continue
             if not (os.path.exists(full_from_root) or os.path.exists(full_from_dir)):
                 reported_paths.add(cand)
                 findings.append(

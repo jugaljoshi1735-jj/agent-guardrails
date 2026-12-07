@@ -3,6 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 INSTALLER="${ROOT_DIR}/scripts/install.sh"
+CUR_VER="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "${ROOT_DIR}/plugins/agent-guardrails/.claude-plugin/plugin.json")"
 
 FAKE_HOME=$(mktemp -d)
 TARGET_REPO=$(mktemp -d)
@@ -234,13 +235,17 @@ PY
 MOCK_BIN=$(mktemp -d)
 cat << 'EOF' > "${MOCK_BIN}/claude"
 #!/usr/bin/env bash
+# Mirrors the real CLI: `marketplace add` and `plugin install` exit 0 as no-ops when already present;
+# only `plugin update` records the version the marketplace now serves (MOCK_CLAUDE_VER).
 if [ "${MOCK_CLAUDE_FAIL:-0}" = "1" ]; then
   echo "simulated claude failure" >&2
   exit 1
 fi
-if [ "${1:-}" = "plugin" ] && { [ "${2:-}" = "install" ] || [ "${2:-}" = "update" ]; }; then
+echo "$*" >> "${HOME}/.claude-mock-calls"
+inst="${HOME}/.claude/plugins/installed_plugins.json"
+record() {
   mkdir -p "${HOME}/.claude/plugins"
-  cat << JSON > "${HOME}/.claude/plugins/installed_plugins.json"
+  cat << JSON > "$inst"
 {"version":2,"plugins":{"agent-guardrails@agent-guardrails":[{"scope":"user","version":"${MOCK_CLAUDE_VER:-1.3.0}"}]}}
 JSON
   python3 - "${HOME}/.claude/settings.json" <<'PY'
@@ -250,6 +255,11 @@ d = json.load(open(p)) if os.path.isfile(p) else {}
 d.setdefault("enabledPlugins", {})["agent-guardrails@agent-guardrails"] = True
 json.dump(d, open(p, "w"))
 PY
+}
+if [ "${1:-}" = "plugin" ] && [ "${2:-}" = "install" ]; then
+  [ -f "$inst" ] && grep -q 'agent-guardrails@agent-guardrails' "$inst" || record
+elif [ "${1:-}" = "plugin" ] && [ "${2:-}" = "update" ]; then
+  record
 fi
 exit 0
 EOF
@@ -257,15 +267,26 @@ chmod +x "${MOCK_BIN}/claude"
 
 out=$(HOME="$FAKE_HOME" PATH="${MOCK_BIN}:/usr/bin:/bin" MOCK_CLAUDE_FAIL=1 bash "$INSTALLER" --claude-only 2>&1)
 [[ "$out" == *"warning: simulated claude failure"* ]] || { echo "FAIL expected claude warning, got: $out"; rm -rf "$MOCK_BIN"; exit 1; }
+[ -f "${FAKE_HOME}/.claude/rules/agent-guardrails.md" ] || { echo "FAIL rules file must stay as the fallback when the plugin cannot be installed"; rm -rf "$MOCK_BIN"; exit 1; }
 
 out=$(HOME="$FAKE_HOME" PATH="${MOCK_BIN}:/usr/bin:/bin" MOCK_CLAUDE_FAIL=0 MOCK_CLAUDE_VER="1.2.0" bash "$INSTALLER" --claude-only 2>&1)
 [[ "$out" == *"+ Added: Claude Code plugin (agent-guardrails@agent-guardrails v1.2.0)"* ]] || { echo "FAIL expected claude Added v1.2.0, got: $out"; rm -rf "$MOCK_BIN"; exit 1; }
+[[ "$out" == *"- Removed: Duplicate Claude Code rule"* ]] || { echo "FAIL expected duplicate rules file removal, got: $out"; rm -rf "$MOCK_BIN"; exit 1; }
+[ ! -f "${FAKE_HOME}/.claude/rules/agent-guardrails.md" ] || { echo "FAIL rules file must be removed once the plugin (which loads the rules) is enabled"; rm -rf "$MOCK_BIN"; exit 1; }
+[ "$(cat "${FAKE_HOME}/.claude/rules/personal.md")" = "MY EXISTING MODULAR RULE" ] || { echo "FAIL personal rule touched"; rm -rf "$MOCK_BIN"; exit 1; }
 
-out=$(HOME="$FAKE_HOME" PATH="${MOCK_BIN}:/usr/bin:/bin" MOCK_CLAUDE_FAIL=0 MOCK_CLAUDE_VER="1.3.0" bash "$INSTALLER" --claude-only 2>&1)
-[[ "$out" == *"~ Updated: Claude Code plugin (agent-guardrails@agent-guardrails v1.2.0 -> v1.3.0)"* ]] || { echo "FAIL expected claude Updated v1.2.0 -> v1.3.0, got: $out"; rm -rf "$MOCK_BIN"; exit 1; }
+out=$(HOME="$FAKE_HOME" PATH="${MOCK_BIN}:/usr/bin:/bin" MOCK_CLAUDE_FAIL=0 MOCK_CLAUDE_VER="$CUR_VER" bash "$INSTALLER" --claude-only 2>&1)
+[[ "$out" == *"~ Updated: Claude Code plugin (agent-guardrails@agent-guardrails v1.2.0 -> v${CUR_VER})"* ]] || { echo "FAIL expected claude Updated v1.2.0 -> v${CUR_VER}, got: $out"; rm -rf "$MOCK_BIN"; exit 1; }
+grep -q "^plugin marketplace update agent-guardrails" "${FAKE_HOME}/.claude-mock-calls" || { echo "FAIL upgrade must refresh the marketplace"; rm -rf "$MOCK_BIN"; exit 1; }
 
-out=$(HOME="$FAKE_HOME" PATH="${MOCK_BIN}:/usr/bin:/bin" MOCK_CLAUDE_FAIL=0 MOCK_CLAUDE_VER="1.3.0" bash "$INSTALLER" --claude-only 2>&1)
+out=$(HOME="$FAKE_HOME" PATH="${MOCK_BIN}:/usr/bin:/bin" MOCK_CLAUDE_FAIL=0 MOCK_CLAUDE_VER="$CUR_VER" bash "$INSTALLER" --claude-only 2>&1)
 [[ "$out" == *"Nothing changed"* ]] || { echo "FAIL expected claude Nothing changed on repeat run, got: $out"; rm -rf "$MOCK_BIN"; exit 1; }
+
+STALE_HOME=$(mktemp -d)
+out=$(HOME="$STALE_HOME" PATH="${MOCK_BIN}:/usr/bin:/bin" MOCK_CLAUDE_FAIL=0 MOCK_CLAUDE_VER="0.9.0" bash "$INSTALLER" --claude-only 2>&1)
+rm -rf "$STALE_HOME"
+[[ "$out" == *"Claude Code reports agent-guardrails@agent-guardrails v0.9.0"* ]] || { echo "FAIL expected version-mismatch warning, got: $out"; rm -rf "$MOCK_BIN"; exit 1; }
+[[ "$out" != *"already up to date"* ]] || { echo "FAIL must not claim up to date while versions differ: $out"; rm -rf "$MOCK_BIN"; exit 1; }
 rm -rf "$MOCK_BIN"
 
 NON_GIT_DIR=$(mktemp -d)

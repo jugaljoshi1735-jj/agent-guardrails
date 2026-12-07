@@ -17,6 +17,8 @@ MARKETPLACE_NAME="agent-guardrails"
 PLUGIN_ID="agent-guardrails@${MARKETPLACE_NAME}"
 CURSOR_STOP_CMD="bash ~/.cursor/hooks/agent-guardrails/cursor-stop-check.sh"
 CURSOR_GUARD_CMD="bash ~/.cursor/hooks/agent-guardrails/pre-tool-guard.sh --mode cursor"
+USER_RULES_FILE="${HOME}/.claude/rules/agent-guardrails.md"
+RULES_MARKER='Engineering standards from `agent-guardrails`'
 
 # Support `curl ... | bash` by cloning/updating ~/.agent-guardrails first (never deleting non-git user directories).
 SCRIPT_PATH="${BASH_SOURCE[0]:-}"
@@ -39,6 +41,7 @@ PLUGIN_VERSION="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])
 ADDED=()
 UPDATED=()
 REMOVED=()
+VERSION_MISMATCH="0"
 
 record_add() { ADDED+=("$1"); }
 record_update() { UPDATED+=("$1"); }
@@ -313,15 +316,9 @@ install_cli_symlink() {
   record_add "CLI symlink (~/.local/bin/agent-audit)"
 }
 
-install_claude_user() {
-  sync_file "${ROOT_DIR}/plugins/agent-guardrails/rules.md" "${HOME}/.claude/rules/agent-guardrails.md" "Claude Code rule (~/.claude/rules/agent-guardrails.md)"
-
-  local claude_bin
-  claude_bin="$(find_claude_bin)"
-  if [ -z "$claude_bin" ]; then
-    return 0
-  fi
-
+# Returns 0 only when the plugin ends up installed and enabled.
+install_claude_plugin() {
+  local claude_bin="$1"
   local before_state before_ver before_en
   before_state="$(claude_installed_state)"
   before_ver="${before_state%%|*}"
@@ -336,28 +333,67 @@ install_claude_user() {
     src="$ROOT_DIR"
   fi
 
-  if ! "$claude_bin" plugin marketplace add "$src" >/dev/null 2>&1; then
-    "$claude_bin" plugin marketplace update "$MARKETPLACE_NAME" >/dev/null 2>&1 \
-      || "$claude_bin" plugin marketplace add "$ROOT_DIR" >/dev/null 2>&1 \
-      || true
-  fi
+  # `marketplace add` and `plugin install` exit 0 as no-ops when already present, so an upgrade
+  # must refresh the marketplace and call `plugin update` explicitly.
+  "$claude_bin" plugin marketplace add "$src" >/dev/null 2>&1 \
+    || "$claude_bin" plugin marketplace add "$ROOT_DIR" >/dev/null 2>&1 \
+    || true
+  "$claude_bin" plugin marketplace update "$MARKETPLACE_NAME" >/dev/null 2>&1 || true
 
   local err_out
-  if err_out=$("$claude_bin" plugin install "$PLUGIN_ID" --scope user 2>&1) \
-    || err_out=$("$claude_bin" plugin update "$PLUGIN_ID" 2>&1); then
-    local after_state after_ver after_en
-    after_state="$(claude_installed_state)"
-    after_ver="${after_state%%|*}"
-    after_en="${after_state##*|}"
-    if [ "$after_state" != "$before_state" ]; then
-      if [ -z "$before_ver" ] && { [ -n "$after_ver" ] || [ "$after_en" = "1" ]; }; then
-        record_add "Claude Code plugin (${PLUGIN_ID} v${after_ver:-$PLUGIN_VERSION})"
-      else
-        record_update "Claude Code plugin (${PLUGIN_ID} v${before_ver:-none} -> v${after_ver:-$PLUGIN_VERSION})"
-      fi
-    fi
+  if [ -z "$before_ver" ]; then
+    err_out=$("$claude_bin" plugin install "$PLUGIN_ID" --scope user 2>&1) || {
+      echo "⚠ Claude Code plugin install warning: ${err_out}" >&2
+      return 1
+    }
   else
-    echo "⚠ Claude Code plugin install warning: ${err_out}" >&2
+    err_out=$("$claude_bin" plugin update "$PLUGIN_ID" --scope user 2>&1) || {
+      echo "⚠ Claude Code plugin update warning: ${err_out}" >&2
+      return 1
+    }
+  fi
+
+  local after_state after_ver after_en
+  after_state="$(claude_installed_state)"
+  after_en="${after_state##*|}"
+  if [ "$after_en" != "1" ]; then
+    "$claude_bin" plugin enable "$PLUGIN_ID" >/dev/null 2>&1 || true
+    after_state="$(claude_installed_state)"
+    after_en="${after_state##*|}"
+  fi
+  after_ver="${after_state%%|*}"
+
+  if [ "$after_state" != "$before_state" ]; then
+    if [ -z "$before_ver" ]; then
+      record_add "Claude Code plugin (${PLUGIN_ID} v${after_ver:-$PLUGIN_VERSION})"
+    else
+      record_update "Claude Code plugin (${PLUGIN_ID} v${before_ver} -> v${after_ver:-$PLUGIN_VERSION})"
+    fi
+  fi
+
+  if [ -n "$after_ver" ] && [ "$after_ver" != "$PLUGIN_VERSION" ]; then
+    VERSION_MISMATCH="1"
+    echo "⚠ Claude Code reports ${PLUGIN_ID} v${after_ver}, but this checkout is v${PLUGIN_VERSION}. The plugin comes from ${REPO_URL}; once v${PLUGIN_VERSION} is pushed there, re-run this installer." >&2
+  fi
+
+  [ "$after_en" = "1" ]
+}
+
+remove_duplicate_user_rules() {
+  # The plugin's SessionStart hook already loads rules.md; a second copy doubles the per-session cost and drifts between versions.
+  if [ -f "$USER_RULES_FILE" ] && head -n 1 "$USER_RULES_FILE" | grep -qF "$RULES_MARKER"; then
+    rm -f "$USER_RULES_FILE"
+    record_remove "Duplicate Claude Code rule (~/.claude/rules/agent-guardrails.md; the plugin now loads the rules)"
+  fi
+}
+
+install_claude_user() {
+  local claude_bin
+  claude_bin="$(find_claude_bin)"
+  if [ -n "$claude_bin" ] && install_claude_plugin "$claude_bin"; then
+    remove_duplicate_user_rules
+  else
+    sync_file "${ROOT_DIR}/plugins/agent-guardrails/rules.md" "$USER_RULES_FILE" "Claude Code rule (~/.claude/rules/agent-guardrails.md)"
   fi
 }
 
@@ -408,7 +444,11 @@ EOF
 
 print_change_report() {
   local scope_label="$1"
-  if [ "${#ADDED[@]}" -eq 0 ] && [ "${#UPDATED[@]}" -eq 0 ]; then
+  if [ "${#ADDED[@]}" -eq 0 ] && [ "${#UPDATED[@]}" -eq 0 ] && [ "${#REMOVED[@]}" -eq 0 ]; then
+    if [ "$VERSION_MISMATCH" = "1" ]; then
+      echo "Nothing changed (${scope_label}); see the version warning above."
+      return 0
+    fi
     echo "✔ Nothing changed — agent-guardrails (v${PLUGIN_VERSION}) is already up to date (${scope_label}; existing configs untouched)."
     return 0
   fi
@@ -419,13 +459,18 @@ print_change_report() {
   for item in ${UPDATED[@]+"${UPDATED[@]}"}; do
     echo "  ~ Updated: ${item}"
   done
+  for item in ${REMOVED[@]+"${REMOVED[@]}"}; do
+    echo "  - Removed: ${item}"
+  done
+  local removed_note=""
+  [ "${#REMOVED[@]}" -gt 0 ] && removed_note=", ${#REMOVED[@]} removed"
   echo ""
-  echo "✔ agent-guardrails (v${PLUGIN_VERSION}) synced (${#ADDED[@]} added, ${#UPDATED[@]} updated; existing configs untouched)."
+  echo "✔ agent-guardrails (v${PLUGIN_VERSION}) synced (${#ADDED[@]} added, ${#UPDATED[@]} updated${removed_note}; existing configs untouched)."
 }
 
 uninstall_all() {
-  if [ -f "${HOME}/.claude/rules/agent-guardrails.md" ]; then
-    rm -f "${HOME}/.claude/rules/agent-guardrails.md"
+  if [ -f "$USER_RULES_FILE" ]; then
+    rm -f "$USER_RULES_FILE"
     record_remove "Claude Code rule (~/.claude/rules/agent-guardrails.md)"
   fi
   local claude_bin
@@ -544,11 +589,9 @@ case "$MODE" in
     install_claude_user
     install_cursor_user
     install_cli_symlink
-    if [ "${#ADDED[@]}" -gt 0 ] || [ "${#UPDATED[@]}" -gt 0 ]; then
-      print_change_report "Claude Code & Cursor"
+    print_change_report "Claude Code & Cursor"
+    if [ "${#ADDED[@]}" -gt 0 ] || [ "${#UPDATED[@]}" -gt 0 ] || [ "${#REMOVED[@]}" -gt 0 ]; then
       echo "Start a new Claude Code / Cursor chat (or run /reload-plugins in Claude Code)."
-    else
-      print_change_report "Claude Code & Cursor"
     fi
     ;;
 esac

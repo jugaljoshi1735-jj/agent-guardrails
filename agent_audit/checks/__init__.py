@@ -19,8 +19,9 @@ def run_audit(repo_root: str, enable_external_tools: bool = False) -> AuditResul
 
     findings = [*sec_findings, *tok_findings, *cfg_findings, *eng_findings]
     ext_tools: list[str] = []
+    ext_failed: list[tuple[str, str]] = []
     if enable_external_tools:
-        ext_findings, ext_tools = run_optional_external_scanners(inv)
+        ext_findings, ext_tools, ext_failed = run_optional_external_scanners(inv)
         findings.extend(ext_findings)
 
     cat_scores, overall, grade = compute_scores(findings)
@@ -34,4 +35,5 @@ def run_audit(repo_root: str, enable_external_tools: bool = False) -> AuditResul
         overall_score=overall,
         grade=grade,
         external_tools_run=ext_tools,
+        external_tools_failed=ext_failed,
     )

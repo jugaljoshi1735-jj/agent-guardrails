@@ -35,6 +35,10 @@ ALWAYS_ON_BASENAMES = {
 }
 
 
+def is_within(path: str, root: str) -> bool:
+    return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
+
+
 def estimate_tokens(text: str) -> int:
     if not text:
         return 0
@@ -315,14 +319,20 @@ def extract_referenced_repo_paths(markdown_text: str) -> list[tuple[str, int]]:
         if in_fence:
             continue
         for m in path_re.finditer(line):
-            cand = m.group(1).lstrip("./")
+            cand = _strip_leading_dot_slash(m.group(1))
             if _looks_like_concrete_repo_path(cand):
                 results.append((cand, line_no))
         for m in link_re.finditer(line):
-            cand = m.group(1).split("#", 1)[0].lstrip("./")
+            cand = _strip_leading_dot_slash(m.group(1).split("#", 1)[0])
             if _looks_like_concrete_repo_path(cand):
                 results.append((cand, line_no))
     return results
+
+
+def _strip_leading_dot_slash(path: str) -> str:
+    while path.startswith("./"):
+        path = path[2:]
+    return path
 
 
 def _looks_like_concrete_repo_path(cand: str) -> bool:

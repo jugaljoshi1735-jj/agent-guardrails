@@ -7,7 +7,7 @@ from agent_audit import __version__
 from agent_audit.autofix import apply_fixes, collect_unique_fixes, format_dry_run_plan
 from agent_audit.checks import run_audit
 from agent_audit.models import Severity
-from agent_audit.report import render_json, render_markdown, render_sarif
+from agent_audit.report import external_scanner_summary, render_json, render_markdown, render_sarif
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -117,7 +117,14 @@ def main(argv: list[str] | None = None) -> int:
     else:
         sys.stdout.write(rendered)
 
+    if result.external_tools_failed:
+        sys.stderr.write(f"agent-audit: warning: external scanners: {external_scanner_summary(result)}\n")
+
     if args.min_score > 0 and result.overall_score < args.min_score:
+        return 1
+
+    # A gate that could not run every requested scanner must not report a clean pass.
+    if args.fail_on != "none" and result.external_tools_failed:
         return 1
 
     if args.fail_on != "none":

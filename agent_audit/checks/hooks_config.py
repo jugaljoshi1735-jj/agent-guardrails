@@ -5,7 +5,7 @@ import os
 import re
 import shlex
 from typing import Any
-from agent_audit.discovery import RepoInventory, parse_frontmatter
+from agent_audit.discovery import RepoInventory, is_within, parse_frontmatter
 from agent_audit.models import Category, Finding, FixAction, Severity
 
 LOOP_GUARD_RE = re.compile(r"(stop_hook_active|loop_count|continuationActive)")
@@ -330,25 +330,27 @@ def _resolve_repo_script_from_cmd(inv: RepoInventory, config_rel: str, cmd: str)
         if not looks_like_script:
             return None
 
-        resolved = tok
-        if "${CLAUDE_PLUGIN_ROOT}" in resolved:
-            resolved = resolved.replace("${CLAUDE_PLUGIN_ROOT}", plugin_dir)
-        elif "$CLAUDE_PLUGIN_ROOT" in resolved:
-            resolved = resolved.replace("$CLAUDE_PLUGIN_ROOT", plugin_dir)
-        elif "${CLAUDE_PROJECT_DIR}" in resolved:
-            resolved = resolved.replace("${CLAUDE_PROJECT_DIR}", inv.repo_root)
-        elif "$CLAUDE_PROJECT_DIR" in resolved:
-            resolved = resolved.replace("$CLAUDE_PROJECT_DIR", inv.repo_root)
-        elif resolved.startswith("./"):
-            resolved = os.path.join(config_dir, resolved[2:])
-        elif not os.path.isabs(resolved):
-            resolved = os.path.join(inv.repo_root, resolved)
+        if "${CLAUDE_PLUGIN_ROOT}" in tok:
+            candidates = [tok.replace("${CLAUDE_PLUGIN_ROOT}", plugin_dir)]
+        elif "$CLAUDE_PLUGIN_ROOT" in tok:
+            candidates = [tok.replace("$CLAUDE_PLUGIN_ROOT", plugin_dir)]
+        elif "${CLAUDE_PROJECT_DIR}" in tok:
+            candidates = [tok.replace("${CLAUDE_PROJECT_DIR}", inv.repo_root)]
+        elif "$CLAUDE_PROJECT_DIR" in tok:
+            candidates = [tok.replace("$CLAUDE_PROJECT_DIR", inv.repo_root)]
+        elif not os.path.isabs(tok):
+            # Harnesses run project hooks from the project root; some configs still write paths relative to themselves.
+            candidates = [os.path.join(inv.repo_root, tok), os.path.join(config_dir, tok)]
         else:
             return None
 
-        abs_norm = os.path.abspath(resolved)
-        if abs_norm.startswith(inv.repo_root + os.sep) and not os.path.isdir(abs_norm):
-            rel = os.path.relpath(abs_norm, inv.repo_root).replace("\\", "/")
-            return rel, os.path.isfile(abs_norm)
-        return None
+        in_repo = [
+            os.path.abspath(c) for c in candidates
+            if is_within(os.path.abspath(c), inv.repo_root) and not os.path.isdir(os.path.abspath(c))
+        ]
+        if not in_repo:
+            return None
+        found = next((c for c in in_repo if os.path.isfile(c)), None)
+        rel = os.path.relpath(found or in_repo[0], inv.repo_root).replace("\\", "/")
+        return rel, found is not None
     return None

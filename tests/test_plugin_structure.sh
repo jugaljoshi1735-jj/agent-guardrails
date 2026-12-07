@@ -93,8 +93,7 @@ for shpath in [
 
 forbidden = re.compile(r"(bigbasket|\bbb-|\bBB_|UptimeSquad|BBInstant|Supernova)", re.IGNORECASE)
 for root, dirs, files in os.walk("."):
-    if ".git" in dirs:
-        dirs.remove(".git")
+    dirs[:] = [d for d in dirs if d not in (".git", "__pycache__", ".pytest_cache")]
     for fname in files:
         fpath = os.path.join(root, fname)
         if os.path.abspath(fpath) == os.path.abspath("tests/test_plugin_structure.sh"):
@@ -103,7 +102,7 @@ for root, dirs, files in os.walk("."):
             content = f.read()
         match = forbidden.search(content)
         assert not match, f"Forbidden internal/legacy token '{match.group(0)}' found in {fpath}"
-        if "| None" in content and "from __future__ import annotations" not in content:
+        if fname.endswith(".py") and "| None" in content and "from __future__ import annotations" not in content:
             raise AssertionError(
                 f"{fpath} uses Python 3.10+ '| None' type union without 'from __future__ import annotations' (breaks macOS system Python 3.9)"
             )

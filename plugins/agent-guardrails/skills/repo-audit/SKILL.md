@@ -20,8 +20,13 @@ elif [ -x "${HOME}/.agent-guardrails/bin/agent-audit" ]; then
   "${HOME}/.agent-guardrails/bin/agent-audit" . --external-tools --fix
 elif [ -n "${CLAUDE_PLUGIN_ROOT:-}" ] && [ -x "${CLAUDE_PLUGIN_ROOT}/../../bin/agent-audit" ]; then
   "${CLAUDE_PLUGIN_ROOT}/../../bin/agent-audit" . --external-tools --fix
+else
+  echo "agent-audit not found: run the agent-guardrails installer (scripts/install.sh), then retry." >&2
+  exit 1
 fi
 ```
+
+If the scanner is not found, stop and tell the user; never report the repository as clean without a scanner run. If the report lists an external scanner as "did not finish", say so next to the score.
 
 *(Note: `--fix` alone runs in **strict read-only dry-run mode**, previewing safe mechanical fixes without modifying any files.)*
 

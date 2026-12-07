@@ -4,6 +4,7 @@ import os
 import re
 import stat
 import tempfile
+from agent_audit.discovery import is_within
 from agent_audit.models import AuditResult, FixAction
 
 INVISIBLE_UNICODE_RE = re.compile(
@@ -62,10 +63,7 @@ def apply_fixes(repo_root: str, fixes: list[FixAction]) -> list[str]:
             raise ValueError(f"Refusing symlink autofix target: {fx.target_path}")
         real_parent = os.path.realpath(os.path.dirname(raw_path))
         full_path = os.path.realpath(raw_path) if os.path.exists(raw_path) else os.path.join(real_parent, os.path.basename(raw_path))
-        if not (
-            (real_parent == real_root or real_parent.startswith(real_root + os.sep))
-            and (full_path == real_root or full_path.startswith(real_root + os.sep))
-        ):
+        if not (is_within(real_parent, real_root) and is_within(full_path, real_root)):
             raise ValueError(f"Refusing out-of-repo autofix target: {fx.target_path}")
 
         if fx.kind == "chmod_exec":

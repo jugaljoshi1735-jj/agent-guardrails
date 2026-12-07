@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from unittest import mock
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if REPO_ROOT not in sys.path:
@@ -269,6 +270,78 @@ class AgentAuditSuiteTests(unittest.TestCase):
             # AGENTS.md tokens must not be double-counted via @AGENTS.md in CLAUDE.md
             claude_entry = dict((p, t) for p, _, t in res.token_breakdown.always_on_files)["CLAUDE.md"]
             self.assertLess(claude_entry, 20)
+
+
+    def test_dotted_parent_and_project_relative_paths_are_resolved_like_the_harness(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            self._write(tmp, ".github/workflows/ci.yml", "name: ci\n")
+            self._write(tmp, "scripts/check.sh", "#!/usr/bin/env bash\nexit 0\n", executable=True)
+            self._write(
+                tmp,
+                "AGENTS.md",
+                "# Guide\nRun `pytest -q`.\n"
+                "CI: `.github/workflows/ci.yml`. Settings: `.claude/settings.json`.\n"
+                "Sibling: `../other-repo/notes.md`. Gone: `.github/workflows/removed.yml`.\n",
+            )
+            self._write(
+                tmp,
+                ".claude/settings.json",
+                json.dumps({"hooks": {"Stop": [{"hooks": [
+                    {"type": "command", "command": "bash ./scripts/check.sh", "timeout": 60},
+                    {"type": "command", "command": "bash ./scripts/absent.sh", "timeout": 60},
+                ]}]}}),
+            )
+
+            findings = run_audit(tmp).findings
+            dead = sorted(f.title for f in findings if f.rule_id == "TOK-007")
+            missing = sorted(f.title for f in findings if f.rule_id == "CFG-002")
+
+            self.assertEqual(dead, ["Dead file path `.github/workflows/removed.yml` referenced in agent instructions"])
+            self.assertEqual(missing, ["Hook command points to missing script `scripts/absent.sh`"])
+
+    def test_external_scanner_that_fails_is_reported_and_fails_the_ci_gate(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as fake_bin:
+            self._write(tmp, "AGENTS.md", "# Guide\nRun `pytest -q`.\n")
+            self._write(tmp, ".claude/agent-check.sh", "#!/usr/bin/env bash\nexit 0\n", executable=True)
+            self._write(fake_bin, "gitleaks", "#!/bin/sh\necho 'fatal: bad flag' >&2\nexit 126\n", executable=True)
+            self._write(fake_bin, "shellcheck", "#!/bin/sh\necho 'not json'\nexit 3\n", executable=True)
+
+            with mock.patch.dict(os.environ, {"PATH": f"{fake_bin}:{os.environ.get('PATH', '')}"}):
+                result = run_audit(tmp, enable_external_tools=True)
+                code, out, err = self._run_cli([tmp, "--external-tools", "--fail-on", "critical"])
+
+            self.assertEqual(result.external_tools_run, [])
+            self.assertEqual(sorted(name for name, _ in result.external_tools_failed), ["gitleaks", "shellcheck"])
+            self.assertEqual(code, 1)
+            self.assertIn("did not finish", err)
+            self.assertIn("gitleaks", out)
+
+    def test_gitleaks_exit_1_without_a_report_is_a_failed_scan_not_a_clean_one(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as fake_bin:
+            self._write(tmp, "AGENTS.md", "# Guide\nRun `pytest -q`.\n")
+            self._write(fake_bin, "gitleaks", "#!/bin/sh\necho 'Error: unknown command \"dir\"' >&2\nexit 1\n", executable=True)
+
+            with mock.patch.dict(os.environ, {"PATH": f"{fake_bin}:{os.environ.get('PATH', '')}"}):
+                result = run_audit(tmp, enable_external_tools=True)
+
+            self.assertNotIn("gitleaks", result.external_tools_run)
+            self.assertEqual([name for name, _ in result.external_tools_failed], ["gitleaks"])
+
+    def test_each_rule_id_has_one_meaning_in_sarif(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            self._write(tmp, "README.md", "# Readme\n")
+            self._write(tmp, "AGENTS.md", "# Guide\n@README.md\nRun `pytest -q`.\n")
+            for i in range(4):
+                self._write(tmp, f".agents/memory/note{i}.md", "note\n")
+
+            findings = run_audit(tmp).findings
+            titles_by_rule: dict[str, set[str]] = {}
+            for f in findings:
+                titles_by_rule.setdefault(f.rule_id, set()).add(f.title.split("(")[0].split("`")[0].strip())
+
+            self.assertIn("TOK-006", titles_by_rule)
+            self.assertIn("TOK-008", titles_by_rule)
+            self.assertEqual(len(titles_by_rule["TOK-006"]), 1, titles_by_rule["TOK-006"])
 
 
 if __name__ == "__main__":

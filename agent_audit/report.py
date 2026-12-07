@@ -16,14 +16,14 @@ def render_markdown(result: AuditResult) -> str:
     fixable = sum(1 for f in result.findings if f.fix is not None)
 
     ecosystems = ", ".join(result.ecosystems_detected) if result.ecosystems_detected else "None detected"
-    ext_tools = ", ".join(result.external_tools_run) if result.external_tools_run else "Built-in static engine"
 
     lines: list[str] = [
         f"# Agentic Environment Audit Report — `{repo_name}`",
         "",
         f"- **Overall Score:** **{result.overall_score}/100** (Grade: **{result.grade}**)",
         f"- **Agent Ecosystems Detected:** {ecosystems}",
-        f"- **Agent Files Inspected:** `{result.discovered_files_count}` ({ext_tools})",
+        f"- **Agent Files Inspected:** `{result.discovered_files_count}`",
+        f"- **External Scanners:** {external_scanner_summary(result)}",
         f"- **Findings:** `{crit}` Critical · `{high}` High · `{med}` Medium · `{low}` Low (`{fixable}` safe auto-fixable)",
         "",
         "## 1. Pillar Scores",
@@ -93,6 +93,12 @@ def render_markdown(result: AuditResult) -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
+def external_scanner_summary(result: AuditResult) -> str:
+    parts = [f"{name} (ran)" for name in result.external_tools_run]
+    parts += [f"{name} (did not finish: {reason})" for name, reason in result.external_tools_failed]
+    return ", ".join(parts) if parts else "none (built-in checks only)"
+
+
 def render_json(result: AuditResult) -> str:
     payload = {
         "version": __version__,
@@ -102,6 +108,7 @@ def render_json(result: AuditResult) -> str:
         "ecosystems_detected": result.ecosystems_detected,
         "discovered_files_count": result.discovered_files_count,
         "external_tools_run": result.external_tools_run,
+        "external_tools_failed": [{"tool": name, "reason": reason} for name, reason in result.external_tools_failed],
         "category_scores": {k.value: v for k, v in result.category_scores.items()},
         "token_breakdown": asdict(result.token_breakdown),
         "findings": [
