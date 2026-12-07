@@ -1,0 +1,18 @@
+name: Validate Agent Guardrails
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate structure and manifests
+        run: bash tests/test_plugin_structure.sh
+      - name: Run Claude & Cursor stop hook tests
+        run: bash tests/test_stop_check.sh
+      - name: Run zero-override installer tests
+        run: bash tests/test_installer.sh

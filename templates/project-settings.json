@@ -1,0 +1,14 @@
+{
+  "extraKnownMarketplaces": {
+    "agent-guardrails": {
+      "source": {
+        "source": "git",
+        "url": "https://github.com/jugaljoshi1735-jj/agent-guardrails.git"
+      },
+      "autoUpdate": true
+    }
+  },
+  "enabledPlugins": {
+    "agent-guardrails@agent-guardrails": true
+  }
+}

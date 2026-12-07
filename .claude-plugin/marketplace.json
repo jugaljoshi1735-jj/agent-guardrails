@@ -1,0 +1,15 @@
+{
+  "name": "agent-guardrails",
+  "description": "Engineering guardrails for AI coding agents (Claude Code & Cursor)",
+  "owner": {
+    "name": "Jugal Joshi",
+    "url": "https://github.com/jugaljoshi1735-jj"
+  },
+  "plugins": [
+    {
+      "name": "agent-guardrails",
+      "source": "./plugins/agent-guardrails",
+      "description": "Timeless commenting, DRY pattern hygiene, deterministic course-correction checks, cross-model review, and proof of work"
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+{
+  "name": "agent-guardrails",
+  "version": "1.0.0",
+  "description": "Timeless commenting, DRY pattern hygiene, deterministic course-correction checks, cross-model review, and proof of work",
+  "author": {
+    "name": "Jugal Joshi",
+    "url": "https://github.com/jugaljoshi1735-jj"
+  },
+  "repository": "https://github.com/jugaljoshi1735-jj/agent-guardrails",
+  "keywords": [
+    "guardrails",
+    "code-review",
+    "cross-model",
+    "proof-of-work",
+    "cursor",
+    "claude-code"
+  ]
+}

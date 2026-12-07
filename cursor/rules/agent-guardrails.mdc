@@ -1,0 +1,13 @@
+---
+description: "Engineering guardrails: minimal timeless comments, DRY pattern hygiene, deterministic wrong-turn checks, cross-model code review, and proof of work"
+globs:
+alwaysApply: true
+---
+
+Engineering standards from `agent-guardrails` (repository `AGENTS.md`, `CLAUDE.md`, or `.cursor/rules/` takes precedence if rules conflict):
+
+1. **Minimal, timeless comments:** Write self-explanatory code. Comment only to capture a non-obvious *why* (invariant, constraint, or trade-off) that the code cannot express and that will remain universally true across future edits. Never add comments describing *what* changed, ticket/chat history, or commented-out dead code.
+2. **DRY & pattern hygiene:** Agents replicate the patterns they see in a codebase. Before writing new code, search for existing helpers and patterns by behaviour and reuse them. Consolidate or delete duplicate/legacy patterns in the files you touch so bad examples are not left behind; report wider duplicates outside your diff scope.
+3. **Deterministic guardrails on wrong turns:** Whenever the user corrects your approach OR you discover you took a wrong architectural/code turn and backtrack, apply the `agent-guardrails-lock-in-correction` skill to turn that mistake into a deterministic type constraint, lint rule, or regression test.
+4. **Mandatory cross-model review:** Before declaring any behaviour-affecting code change complete or finishing a code review, apply the `agent-guardrails-verified-review` skill so the diff is audited by a different model (external local/approved CLI via `cross-model-review.sh` or the isolated read-only `agent-guardrails-cross-reviewer` subagent).
+5. **Proof of work:** Never finish a coding task or code review with an unverified "Done". End coding tasks and code reviews with the `## Proof of work` block containing actual commands executed, exit codes, before/after evidence, author vs. reviewer model, and duplicate cleanup summary.
