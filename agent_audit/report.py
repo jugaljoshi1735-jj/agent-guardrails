@@ -3,9 +3,11 @@ from __future__ import annotations
 from dataclasses import asdict
 import json
 import os
+import re
 import shlex
 from agent_audit import __version__
-from agent_audit.models import AuditResult, Category, Severity
+from agent_audit.discovery import git_ignores
+from agent_audit.models import AuditResult, Category, Finding, Severity
 
 
 def render_markdown(result: AuditResult) -> str:
@@ -78,26 +80,74 @@ def render_markdown(result: AuditResult) -> str:
         lines.append("No issues detected across security, token efficiency, hooks, or engineering discipline.")
     else:
         ordered = sorted(result.findings, key=lambda f: (-f.severity.rank, f.category.value, f.file_path, f.line or 0))
-        for idx, f in enumerate(ordered, start=1):
-            fix_badge = " `[Safe Auto-Fix Available]`" if f.fix else ""
-            lines.extend(
-                [
-                    f"### {idx}. [{f.severity.label}] `{f.rule_id}` — {f.title}{fix_badge}",
-                    f"- **Location:** `{f.location()}` · **Category:** {f.category.title}",
-                    f"- **Why this is a problem:** {f.why}",
-                    f"- **Impact:** {f.impact}",
-                    f"- **How to fix:** {f.remediation}",
-                    "",
-                ]
-            )
+        for idx, block in enumerate(_blocks(ordered), start=1):
+            lines.extend(hide_home(ln) for ln in _render_block(idx, block))
         lines.extend(render_next_steps(result))
 
     return "\n".join(lines).rstrip() + "\n"
 
 
+def _blocks(ordered: list[Finding]) -> list[list[Finding]]:
+    """One block per finding, except that findings sharing a group, rule, severity and file share one block."""
+    blocks: list[list[Finding]] = []
+    by_key: dict[tuple[object, ...], list[Finding]] = {}
+    for f in ordered:
+        if f.group is None:
+            blocks.append([f])
+            continue
+        key = (f.rule_id, f.severity, f.file_path, f.group)
+        if key not in by_key:
+            by_key[key] = []
+            blocks.append(by_key[key])
+        by_key[key].append(f)
+    return blocks
+
+
+def _cell(text: str) -> str:
+    return text.replace("|", "\\|")
+
+
+def _render_block(idx: int, block: list[Finding]) -> list[str]:
+    f = block[0]
+    fix_badge = " `[Safe Auto-Fix Available]`" if any(x.fix for x in block) else ""
+    if len(block) == 1 or f.group is None:
+        return [
+            f"### {idx}. [{f.severity.label}] `{f.rule_id}` — {f.title}{fix_badge}",
+            f"- **Location:** `{f.location()}` · **Category:** {f.category.title}",
+            f"- **Why this is a problem:** {f.why}",
+            f"- **Impact:** {f.impact}",
+            f"- **How to fix:** {f.remediation}",
+            "",
+        ]
+    g = f.group
+    lines = [
+        f"### {idx}. [{f.severity.label}] `{f.rule_id}` — {len(block)} {g.title}{fix_badge}",
+        f"- **Location:** `{f.file_path}` · **Category:** {f.category.title}",
+        f"- **Why this is a problem:** {g.why}",
+        f"- **Impact:** {g.impact}",
+        f"- **How to fix:** {g.remediation}",
+        "",
+        "| Line | " + " | ".join(g.columns) + " |",
+        "| ---: | " + " | ".join(":---" for _ in g.columns) + " |",
+    ]
+    lines.extend(f"| {x.line or ''} | " + " | ".join(_cell(c) for c in x.row) + " |" for x in block)
+    lines.append("")
+    return lines
+
+
+def hide_home(text: str) -> str:
+    """Show the user's home folder as `~`, so a report pasted into a ticket or chat does not carry their username."""
+    home = os.path.expanduser("~").rstrip("/")
+    if not home:
+        return text
+    # A leading extra `/` is Claude Code's absolute-path form (`Read(//Users/name/**)`), which becomes `Read(~/**)`.
+    return re.sub(r"(?<![\w.-])/?" + re.escape(home) + r"(?![\w.-])", "~", text)
+
+
 # Findings that `install.sh --project` resolves: it adds the pre-stop check, the plugin with its review
 # skills, and deny rules for `.env` and destructive git commands.
 INSTALLER_RESOLVES = ("ENG-002", "ENG-003", "ENG-004", "SEC-007")
+INSTALLER_SHARED_FILES = (".claude/settings.json", ".cursor/rules/agent-guardrails.mdc")
 
 
 def _repo_arg(repo_root: str) -> str:
@@ -106,11 +156,11 @@ def _repo_arg(repo_root: str) -> str:
     if root == cwd:
         return "."
     home = os.path.expanduser("~")
+    if home and home != "/" and root == home:
+        return "~"
     if home and home != "/" and root.startswith(home + os.sep):
-        short = "~" + root[len(home):]
-        # `~` expands only unquoted, so the short form is used only when it needs no quoting.
-        if shlex.quote(short[1:]) == short[1:]:
-            return short
+        # `~` expands only unquoted, so only the rest of the path is quoted: `~/'my repo'`.
+        return "~/" + shlex.quote(root[len(home) + 1:])
     return shlex.quote(root)
 
 
@@ -138,8 +188,17 @@ def render_next_steps(result: AuditResult) -> list[str]:
         cd = "" if repo == "." else f"cd {repo} && "
         step = (
             f"`{cd}bash ~/.agent-guardrails/scripts/install.sh --project .`: adds the pre-stop check, the "
-            f"agent-guardrails plugin and deny rules for `.env` and destructive git ({', '.join(installer)}). Commit the files it adds."
+            f"agent-guardrails plugin and deny rules for `.env` and destructive git ({', '.join(installer)}). "
         )
+        ignored = [rel for rel in INSTALLER_SHARED_FILES if git_ignores(result.repo_root, rel)]
+        if ignored:
+            step += (
+                f"`.gitignore` excludes {' and '.join(f'`{rel}`' for rel in ignored)}, so these files apply only on this machine "
+                "until you add them with `git add -f` (the installer prints the command)."
+            )
+        else:
+            step += "Commit the files it adds to share them."
+        step += " Once committed, `.claude/settings.json` turns the agent-guardrails plugin on for everyone who opens the repo in Claude Code."
         if not _cursorignore_protects_env(result.repo_root):
             step += (
                 " It also adds a Cursor rule, and Cursor does not read Claude Code's deny rules: "

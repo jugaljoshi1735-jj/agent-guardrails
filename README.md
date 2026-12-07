@@ -57,11 +57,11 @@ cd your-repo && bash ~/.agent-guardrails/scripts/install.sh --project .    # add
 
 The folder must already exist. This adds, without overwriting anything already there:
 
-- the plugin entry in `.claude/settings.json`, so teammates are offered it, and deny rules that stop any agent session from reading `.env` or running `git reset --hard` / `git push --force` (your own rules stay; `.env.example` stays readable);
+- the plugin entry in `.claude/settings.json`, which turns the plugin on (auto-updating from GitHub) for everyone who opens the repo in Claude Code, and deny rules that stop any agent session from reading `.env` or running `git reset --hard` / `git push --force` (your own rules stay; `.env.example` stays readable);
 - `.cursor/rules/agent-guardrails.mdc`;
 - a starter `.claude/agent-check.sh` for the pre-stop check (lint and tests for Python, Node, Go or Gradle, or your `make agent-check` target). Edit it to fit the repo and keep it under a minute.
 
-Commit the files.
+Commit the files. If `.gitignore` excludes `.claude/` or `.cursor/`, the installer prints the `git add -f` command to use: a `!` line in `.gitignore` cannot bring back a file inside an ignored folder.
 
 ## Audit a repository
 
@@ -73,6 +73,7 @@ agent-audit . --format sarif -o audit.sarif --fail-on high    # CI gate (Markdow
 ```
 
 - Each finding points at its file and line, including the permission rules Claude Code saved when you chose "Always allow". `--fix --apply` removes only the HIGH-risk ones (`rm -rf`, `sudo`, your whole home folder, `--yolo`), after copying the file to `<file>.bak.<time>`; convenient ones such as `pip install *` are listed for you to decide.
+- Repeated findings of one kind share one block with a table, and your home folder is shown as `~`, so the report can be pasted into a ticket.
 - The report ends with **Next steps**: the commands to run, and what is left to review by hand.
 - Claude Code ignores `.claudeignore`, so the audit doesn't count it. Keep agents out of `.env` with `Read` deny rules (`--project .` adds them) or the plugin's hook.
 - `--external-tools` also runs `shellcheck` and `gitleaks` if they are installed. If either cannot finish, the report says so, and `--fail-on` or `--min-score` fails rather than passing silently.

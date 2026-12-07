@@ -58,6 +58,17 @@ class FixAction:
     payload: dict[str, Any] = field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class FindingGroup:
+    """Findings that share a group, a rule, a severity and a file render as one block with a table row each."""
+
+    title: str
+    why: str
+    impact: str
+    remediation: str
+    columns: tuple[str, ...]
+
+
 @dataclass
 class Finding:
     rule_id: str
@@ -70,6 +81,8 @@ class Finding:
     impact: str
     remediation: str
     fix: FixAction | None = None
+    group: FindingGroup | None = None
+    row: tuple[str, ...] = ()
 
     def location(self) -> str:
         if self.line is not None and self.line > 0:

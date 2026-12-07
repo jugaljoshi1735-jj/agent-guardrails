@@ -3,9 +3,11 @@ from __future__ import annotations
 import json
 import os
 import re
+from typing import NamedTuple
+
 from agent_audit.autofix import INVISIBLE_UNICODE_RE
 from agent_audit.discovery import RepoInventory, json_value_line
-from agent_audit.models import Category, Finding, FixAction, Severity
+from agent_audit.models import Category, Finding, FindingGroup, FixAction, Severity
 
 SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("Anthropic API Key", re.compile(r"\bsk-ant-(?:api03-)?[A-Za-z0-9_-]{20,}\b")),
@@ -47,7 +49,13 @@ PERMISSION_RULE_RE = re.compile(r"^(Bash|Read|Edit|Write)\((.*)\)$", re.DOTALL)
 RM_RECURSIVE_FORCE_RE = re.compile(r"\brm\s+(?:-[a-zA-Z]*(?:[rR][a-zA-Z]*f|f[a-zA-Z]*[rR])\b|-[rR]\s+-f\b|-f\s+-[rR]\b)")
 INTERPRETER_ANY_CODE_RE = re.compile(r"^(?:\S*/)?(?:python[\d.]*|node|bash|sh|zsh|ruby|perl)(?:\s+-[ce]\b|\s*:?\*$)")
 GIT_DISCARDING_SUBCOMMANDS = {"reset", "checkout", "clean", "rm", "restore", "push", "branch"}
-PACKAGE_INSTALL_RE = re.compile(r"(?:^|/|\s)(?:pip3?|brew|npm)\s+install\b")
+PACKAGE_INSTALL_RE = re.compile(r"(?:^|/|\s)(pip3?|brew|npm)\s+install\b")
+EXACT_INSTALL_EXAMPLE = {
+    "pip": "Bash(pip install -r requirements.txt)",
+    "pip3": "Bash(pip3 install -r requirements.txt)",
+    "npm": "Bash(npm ci)",
+    "brew": "Bash(brew install jq)",
+}
 HOME_ROOT_PATH_RE = re.compile(r"^(?://(?:Users|home)/[^/]+|~)(?:/\*\*)?/?$|^//\*\*$")
 CREDENTIAL_PATH_RE = re.compile(r"(?:^|/)\.(?:ssh|aws|gnupg|kube)(?:/|\*|$)")
 OUTSIDE_SENSITIVE_PATH_RE = re.compile(r"^//Volumes(?:/|$)|/Downloads(?:/|$)|/\.Trash(?:/|$)|/Library/LaunchAgents(?:/|$)")
@@ -57,7 +65,16 @@ SENSITIVE_EXTRA_DIR_RE = re.compile(
 MAX_ENTRY_IN_TITLE = 90
 
 
-def classify_allow_entry(entry: str) -> tuple[Severity, str] | None:
+class PermissionRisk(NamedTuple):
+    severity: Severity
+    reason: str
+    instead: str
+
+
+NO_REPLACEMENT = "Nothing replaces it: Claude Code then asks before each one."
+
+
+def classify_allow_entry(entry: str) -> PermissionRisk | None:
     """Risk of one `permissions.allow` rule, or None when it is safe to keep.
 
     A rule ending in `*)` is a prefix wildcard. An exact rule only re-runs that same command, so it
@@ -65,7 +82,7 @@ def classify_allow_entry(entry: str) -> tuple[Severity, str] | None:
     """
     norm = entry.strip().lower().replace(" ", "")
     if norm in WILDCARD_ALLOW_PATTERNS or norm.startswith("bash(*"):
-        return Severity.HIGH, "pre-approves any command or edit"
+        return PermissionRisk(Severity.HIGH, "pre-approves any command or edit", "Allow only the commands you need, such as `Bash(pytest *)`.")
     m = PERMISSION_RULE_RE.match(entry.strip())
     if not m:
         return None
@@ -74,29 +91,42 @@ def classify_allow_entry(entry: str) -> tuple[Severity, str] | None:
 
     if tool == "Bash":
         if re.match(r"sudo(?:\s|:|$)", inner):
-            return Severity.HIGH, "runs commands as root without asking"
+            return PermissionRisk(Severity.HIGH, "runs commands as root without asking", "Nothing replaces it: run `sudo` commands yourself.")
         if RM_RECURSIVE_FORCE_RE.search(inner) or (wildcard and re.match(r"rm\b", inner)):
-            return Severity.HIGH, "deletes files and folders without asking"
+            return PermissionRisk(Severity.HIGH, "deletes files and folders without asking", "Nothing replaces it: Claude Code then asks before each delete.")
         if "--dangerously-skip-permissions" in inner or "--yolo" in inner:
-            return Severity.HIGH, "runs an agent with its permission checks switched off"
+            return PermissionRisk(Severity.HIGH, "runs an agent with its permission checks switched off", "Nothing replaces it: the agent then runs with its permission checks on.")
         if not wildcard:
             return None
         if INTERPRETER_ANY_CODE_RE.match(inner):
-            return Severity.MEDIUM, "runs any code the agent writes, with no prompt"
+            return PermissionRisk(Severity.MEDIUM, "runs any code the agent writes, with no prompt", "Allow the scripts you run instead, such as `Bash(python3 scripts/check.py *)`.")
         if re.match(r"git(?=\s|:|$)", inner):
             sub = _git_subcommand(inner)
             if sub == "*" or sub in GIT_DISCARDING_SUBCOMMANDS:
-                return Severity.MEDIUM, "can discard uncommitted work or rewrite shared history (`--hard`, `--force`, `-D`)"
+                return PermissionRisk(Severity.MEDIUM, "can discard uncommitted work or rewrite shared history (`--hard`, `--force`, `-D`)", NO_REPLACEMENT)
             if sub == "commit":
-                return Severity.LOW, "also allows `git commit --no-verify`, which skips the repo's hooks"
-        if PACKAGE_INSTALL_RE.search(inner):
-            return Severity.MEDIUM, "installs any package, unpinned, with no prompt"
+                return PermissionRisk(Severity.LOW, "also allows `git commit --no-verify`, which skips the repo's hooks", "Keep it only if a hook blocks `--no-verify` (the agent-guardrails plugin has one).")
+        installer = PACKAGE_INSTALL_RE.search(inner)
+        if installer:
+            return PermissionRisk(
+                Severity.MEDIUM,
+                "installs any package, unpinned, with no prompt",
+                f"Allow the exact install you run, such as `{EXACT_INSTALL_EXAMPLE[installer.group(1)]}`.",
+            )
         return None
 
     if HOME_ROOT_PATH_RE.match(inner) or CREDENTIAL_PATH_RE.search(inner):
-        return Severity.HIGH, f"lets the agent {tool.lower()} your whole home folder or credential files (`~/.ssh`, `~/.aws`)"
+        return PermissionRisk(
+            Severity.HIGH,
+            f"lets the agent {tool.lower()} your whole home folder or credential files (`~/.ssh`, `~/.aws`)",
+            "Allow only the folder you need, such as `Read(~/code/other-repo/**)`.",
+        )
     if OUTSIDE_SENSITIVE_PATH_RE.search(inner):
-        return Severity.MEDIUM, f"lets the agent {tool.lower()} personal folders outside the repository"
+        return PermissionRisk(
+            Severity.MEDIUM,
+            f"lets the agent {tool.lower()} personal folders outside the repository",
+            "Allow only the subfolder you need.",
+        )
     return None
 
 
@@ -124,13 +154,37 @@ def _deny_protects_secrets(rule: str) -> bool:
     return bool(SECRET_DENY_TARGET_RE.search(target)) and not target.endswith(TEMPLATE_SUFFIXES)
 
 
-def _scope_note(inv: RepoInventory, rel: str) -> str:
+def _scope_note(inv: RepoInventory, rel: str, plural: bool = False) -> str:
+    applies = "these apply" if plural else "this applies"
     if inv.is_local_only(rel):
         return (
             f"`{rel}` stays on this machine (usually written by Claude Code's \"Always allow\"), "
-            "so this applies only on this machine."
+            f"so {applies} only on this machine."
         )
-    return f"`{rel}` is committed, so this applies to everyone who clones the repository."
+    return f"`{rel}` is committed, so {applies} to everyone who clones the repository."
+
+
+PERMISSION_IMPACT = (
+    "An agent that misreads a task, or follows instructions hidden in a file or web page, "
+    "can use this rule without anyone being asked."
+)
+
+
+def _permission_group(inv: RepoInventory, rel: str, severity: Severity) -> FindingGroup:
+    if severity == Severity.HIGH:
+        remediation = (
+            f"`agent-audit --fix --apply` removes them from `{rel}` after a backup. "
+            "The last column says what to allow instead, if anything."
+        )
+    else:
+        remediation = f"Remove the ones you no longer need from `{rel}`, or use the safer option in the table."
+    return FindingGroup(
+        title="risky rules in `permissions.allow`",
+        why=f"Each rule lets the agent act without asking; the table says how. {_scope_note(inv, rel, plural=True)}",
+        impact=PERMISSION_IMPACT.replace("this rule", "these rules"),
+        remediation=remediation,
+        columns=("Rule", "Risk", "Safer option"),
+    )
 
 
 def _short(entry: str) -> str:
@@ -290,7 +344,7 @@ def check_security(inv: RepoInventory) -> list[Finding]:
                     risk = classify_allow_entry(entry)
                     if risk is None:
                         continue
-                    sev, reason = risk
+                    sev, reason, instead = risk
                     findings.append(
                         Finding(
                             rule_id="SEC-011",
@@ -300,12 +354,11 @@ def check_security(inv: RepoInventory) -> list[Finding]:
                             file_path=srel,
                             line=json_value_line(txt, entry, after_key="allow"),
                             why=f"This rule {reason}. {_scope_note(inv, srel)}",
-                            impact="Violates Least Privilege (OWASP LLM06): a confused or prompt-injected agent can use it without anyone being asked.",
+                            impact=PERMISSION_IMPACT,
                             remediation=(
-                                f"Remove it from `{srel}` (`agent-audit --fix --apply` removes HIGH-risk rules after a backup), "
-                                "or replace it with a narrower rule such as `Bash(pytest *)`."
+                                f"Remove it from `{srel}` (`agent-audit --fix --apply` does this after a backup). {instead}"
                                 if sev == Severity.HIGH
-                                else f"Remove it from `{srel}` if you no longer need it, or narrow it to the exact command you run."
+                                else f"Remove it from `{srel}` if you no longer need it. {instead}"
                             ),
                             fix=FixAction(
                                 fix_id=f"prune-permissions:{srel}",
@@ -316,6 +369,8 @@ def check_security(inv: RepoInventory) -> list[Finding]:
                             )
                             if sev == Severity.HIGH
                             else None,
+                            group=_permission_group(inv, srel, sev),
+                            row=(f"`{_short(entry)}`", reason, instead),
                         )
                     )
             extra_dirs = perms_dict.get("additionalDirectories", [])
@@ -511,8 +566,11 @@ def check_security(inv: RepoInventory) -> list[Finding]:
                     why=f"Every rule that keeps agents away from `.env` is in a gitignored or `*.local.json` file (`{first}`).",
                     impact="Teammates and CI runners that clone the repository get no protection.",
                     remediation=(
-                        f"Commit `{first}`: if `.gitignore` excludes its folder, add `!{first}` after that line. "
-                        "Keep personal permissions in `.claude/settings.local.json`."
+                        f"Move the deny rules to `.claude/settings.json` and commit that file; `{first}` is for one person's settings."
+                        if first.endswith(".local.json")
+                        # git cannot re-include a file whose parent folder is excluded, so `!path` in .gitignore does not work here.
+                        else f"Share it with `git add -f {first}` and commit: `-f` adds it although `.gitignore` excludes it, "
+                        "and git then tracks it. Keep personal permissions in `.claude/settings.local.json`."
                     ),
                 )
             )

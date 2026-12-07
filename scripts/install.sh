@@ -205,6 +205,11 @@ def change_detail(old, new, backup):
     if backup:
         lines.append(f"backup: {tilde(backup)}")
     if old is None:
+        if action == "project-settings-merge":
+            return [
+                "      new file: turns on the agent-guardrails plugin (auto-updates from GitHub) and adds "
+                f"{len(our_deny_rules)} deny rules for `.env` files and destructive git commands"
+            ]
         # A new file holds only what the installer wrote; the report line already says it was added.
         return ["      new file"]
     a = json.dumps(mask(old), indent=2).splitlines()
@@ -543,7 +548,7 @@ install_project() {
   if [ ! -f "${target_repo}/.claude/agent-check.sh" ] && [ ! -f "${target_repo}/.cursor/agent-check.sh" ]; then
     cp "${ROOT_DIR}/templates/agent-check.sh" "${target_repo}/.claude/agent-check.sh"
     chmod +x "${target_repo}/.claude/agent-check.sh"
-    record_add "Project pre-stop check (${target_repo}/.claude/agent-check.sh)"
+    record_add "Project pre-stop check ($(tilde "${target_repo}/.claude/agent-check.sh"))"
   fi
 
   if [ "$with_memory" = "1" ]; then
@@ -556,7 +561,7 @@ Verified, non-obvious repository gotchas that cannot be enforced deterministical
 
 ## Proposed Rules (Awaiting Human Approval)
 EOF
-      record_add "Project repository memory (${target_repo}/.agents/memory/lessons.md)"
+      record_add "Project repository memory ($(tilde "${target_repo}/.agents/memory/lessons.md"))"
     fi
 
     local gitignore="${target_repo}/.gitignore"
@@ -565,9 +570,49 @@ EOF
         printf '\n' >> "$gitignore"
       fi
       printf '.agents/memory/*.local.md\n' >> "$gitignore"
-      record_add "Gitignore entry (.agents/memory/*.local.md in ${gitignore})"
+      record_add "Gitignore entry (.agents/memory/*.local.md in $(tilde "$gitignore"))"
     fi
   fi
+}
+
+# Files --project writes stay on this machine until they are committed; a repo that gitignores
+# `.claude/` or `.cursor/` needs `git add -f`, because `!path` cannot re-include a file in an ignored folder.
+print_project_share_note() {
+  local repo="$1" rel ignored="0" settings="0" cd_part=""
+  local -a pending=()
+  git -C "$repo" rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 0
+  for rel in .claude/settings.json .claude/agent-check.sh .cursor/rules/agent-guardrails.mdc; do
+    [ -f "${repo}/${rel}" ] || continue
+    git -C "$repo" ls-files --error-unmatch -- "$rel" >/dev/null 2>&1 && continue
+    pending+=("$rel")
+    [ "$rel" = ".claude/settings.json" ] && settings="1"
+    git -C "$repo" check-ignore -q -- "$rel" && ignored="1"
+  done
+  [ "${#pending[@]}" -gt 0 ] || return 0
+  if [ "$repo" != "$(pwd)" ]; then
+    local short rest
+    short="$(tilde "$repo")"
+    rest="${short#\~/}"
+    # `~` expands only unquoted, so only the rest of the path is quoted: `cd ~/it\'s`.
+    if [ "$short" = "~" ]; then
+      cd_part="cd ~ && "
+    elif [ "$short" != "$repo" ]; then
+      cd_part="cd ~/$(printf '%q' "$rest") && "
+    else
+      cd_part="cd $(printf '%q' "$repo") && "
+    fi
+  fi
+  echo ""
+  if [ "$ignored" = "1" ]; then
+    echo "Not shared yet: .gitignore excludes these files, so they apply only on this machine."
+  else
+    echo "Not shared yet: these files apply only on this machine until you commit them."
+  fi
+  if [ "$settings" = "1" ]; then
+    echo "Committing .claude/settings.json turns the agent-guardrails plugin on for everyone who opens this repo in Claude Code."
+  fi
+  echo "To share them:"
+  echo "  ${cd_part}git add$([ "$ignored" = "1" ] && printf ' -f') ${pending[*]} && git commit -m \"chore: add agent-guardrails project settings\""
 }
 
 print_change_report() {
@@ -723,7 +768,8 @@ case "$MODE" in
     fi
     PROJECT_DIR="$(cd "$PROJECT_DIR" && pwd)"
     install_project "$PROJECT_DIR" "$WITH_MEMORY"
-    print_change_report "project ${PROJECT_DIR}"
+    print_change_report "project $(tilde "$PROJECT_DIR")"
+    print_project_share_note "$PROJECT_DIR"
     ;;
   cursor)
     install_cursor_user

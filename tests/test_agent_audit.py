@@ -352,6 +352,13 @@ class AgentAuditSuiteTests(unittest.TestCase):
 
         text = json.dumps({"permissions": {"deny": ["Bash(rm -rf x)"], "allow": ["Bash(rm -rf x)"]}}, indent=2)
         self.assertEqual(json_value_line(text, "Bash(rm -rf x)", after_key="allow"), self._line_of(text, "allow") + 1)
+        from agent_audit.autofix import describe_fix
+        from agent_audit.models import FixAction
+
+        with tempfile.TemporaryDirectory() as tmp:
+            self._write(tmp, ".claude/settings.local.json", text)
+            fx = FixAction("prune:x", "Remove", "prune_dangerous_permissions", ".claude/settings.local.json", {"entries": ["Bash(rm -rf x)"]})
+            self.assertEqual(describe_fix(tmp, fx), [f'line {self._line_of(text, "allow") + 1}: - "Bash(rm -rf x)"'])
         self.assertEqual(json_value_line('{\n "allow": [\n  "caf\u00e9"\n ]\n}', "caf\u00e9", after_key="allow"), 3)
 
     def test_only_read_deny_rules_count_as_protection_from_reading_env(self) -> None:
@@ -370,9 +377,82 @@ class AgentAuditSuiteTests(unittest.TestCase):
         from agent_audit.report import _repo_arg
 
         home = os.path.expanduser("~")
-        for path in (os.path.join(home, "My P"), "/tmp/it's here", os.path.join(home, "plain")):
+        for path in (os.path.join(home, "My P"), os.path.join(home, "code", "it's"), "/tmp/it's here", os.path.join(home, "plain"), home):
             arg = _repo_arg(path)
-            self.assertEqual(os.path.expanduser(shlex.split(arg)[0]) if arg.startswith("~") else shlex.split(arg)[0], path, arg)
+            if path.startswith(home):
+                self.assertTrue(arg.startswith("~"), f"the home folder carries the username, so it is shown as ~: {arg}")
+            out = subprocess.run(["bash", "-c", f"printf %s {arg}"], capture_output=True, text=True, check=True).stdout
+            self.assertEqual(out, path, arg)
+
+    def test_report_groups_repeated_permission_rules_names_a_fitting_alternative_and_hides_the_home_folder(self) -> None:
+        from agent_audit.checks.security import classify_allow_entry
+        from agent_audit.report import hide_home, render_json
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"HOME": "/Users/dev"}):
+            self._git_init(tmp)
+            self._write(tmp, "AGENTS.md", "# Guide\nRun `pytest -q`, then verified-review.\n")
+            allow = [
+                "Bash(rm -rf build)",
+                "Read(//Users/dev/**)",
+                "Bash(pip install *)",
+                "Bash(python3 -c ' *)",
+                "Read(//Users/dev/Downloads/**)",
+                "Bash(git commit *)",
+            ]
+            settings_text = json.dumps({"permissions": {"allow": allow}}, indent=2) + "\n"
+            self._write(tmp, ".claude/settings.local.json", settings_text)
+            result = run_audit(tmp)
+            report = render_markdown(result)
+
+            headings = [ln for ln in report.splitlines() if ln.startswith("### ") and "`SEC-011`" in ln]
+            self.assertEqual(len(headings), 3, "one block per severity, not one per rule: " + "\n".join(headings))
+            medium = next(h for h in headings if "[MEDIUM]" in h)
+            self.assertIn("3 risky rules", medium)
+            self.assertIn("[Safe Auto-Fix Available]", next(h for h in headings if "[HIGH]" in h))
+            for entry in allow[:5]:
+                shown = hide_home(entry)
+                self.assertIn(f"| {self._line_of(settings_text, entry)} | `{shown}` |", report, entry)
+            self.assertIn("`Bash(git commit *)`", next(h for h in headings if "[LOW]" in h), "a single rule keeps its own block")
+
+            self.assertNotIn("Violates Least Privilege", report)
+            self.assertNotIn("/Users/dev", report, "the user's home folder is shown as ~")
+            self.assertIn("`Read(~/**)`", report)
+            self.assertIn("~/Downloads", report)
+            self.assertEqual(hide_home("Read(//Users/devops/x) /Users/dev/a /Users/dev"), "Read(//Users/devops/x) ~/a ~")
+
+            self.assertEqual(len([f for f in json.loads(render_json(result))["findings"] if f["rule_id"] == "SEC-011"]), 6)
+
+            code, _, err_dry = self._run_cli([tmp, "--fix"])
+            self.assertEqual(code, 0)
+            self.assertIn('- "Read(~/**)"', err_dry)
+            self.assertNotIn("/Users/dev", err_dry)
+
+        rm_risk = classify_allow_entry("Bash(rm -rf build)")
+        self.assertNotIn("pytest", rm_risk.instead, "a delete rule needs no replacement command")
+        self.assertIn("ask", rm_risk.instead)
+        self.assertIn("folder you need", classify_allow_entry("Read(//Users/dev/**)").instead)
+        self.assertIn("pytest", classify_allow_entry("Bash(*)").instead)
+        for rule, example in (("Bash(npm install *)", "npm ci"), ("Bash(brew install *)", "brew install"), ("Bash(.venv/bin/pip install *)", "pip install -r")):
+            self.assertIn(example, classify_allow_entry(rule).instead, rule)
+
+    def test_next_steps_say_how_to_share_what_the_installer_adds(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            self._git_init(tmp)
+            self._write(tmp, "AGENTS.md", "# Guide\nRun `pytest -q`.\n")
+            steps = render_markdown(run_audit(tmp)).split("## 4. Next steps", 1)[1]
+            self.assertIn("Commit the files it adds", steps)
+            self.assertIn("turns the agent-guardrails plugin on for everyone", steps)
+
+            self._write(tmp, ".gitignore", ".claude/\n")
+            steps = render_markdown(run_audit(tmp)).split("## 4. Next steps", 1)[1]
+            self.assertIn("`.gitignore` excludes `.claude/settings.json`", steps)
+            self.assertIn("git add -f", steps)
+            self.assertNotIn("Commit the files it adds.", steps)
+
+            self._write(tmp, ".gitignore", ".cursor/\n")
+            steps = render_markdown(run_audit(tmp)).split("## 4. Next steps", 1)[1]
+            self.assertIn("`.gitignore` excludes `.cursor/rules/agent-guardrails.mdc`", steps)
+            self.assertIn("git add -f", steps)
 
     def test_prune_fix_leaves_unparseable_settings_untouched(self) -> None:
         from agent_audit.autofix import apply_fixes, describe_fix
@@ -409,6 +489,11 @@ class AgentAuditSuiteTests(unittest.TestCase):
             self.assertEqual(len(sec013), 1)
             self.assertEqual(sec013[0].file_path, ".claude/settings.json")
             self.assertNotIn("install.sh", sec013[0].remediation)
+            # git cannot re-include a file whose folder is excluded, so `!.claude/settings.json` would not work.
+            self.assertNotIn("!.claude", sec013[0].remediation)
+            self.assertIn("git add -f .claude/settings.json", sec013[0].remediation)
+            subprocess.run(["git", "-C", tmp, "add", "-f", ".claude/settings.json"], check=True, capture_output=True)
+            self.assertNotIn("SEC-013", {f.rule_id for f in run_audit(tmp).findings}, "following the advice clears the finding")
 
     def test_fix_preview_lists_refused_targets_and_counts_lines_like_an_editor(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as outside:

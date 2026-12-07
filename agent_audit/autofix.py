@@ -9,6 +9,7 @@ import stat
 import tempfile
 from agent_audit.discovery import is_within, json_value_line
 from agent_audit.models import AuditResult, FixAction
+from agent_audit.report import hide_home
 
 INVISIBLE_UNICODE_RE = re.compile(
     r"[\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]"
@@ -120,7 +121,7 @@ def _present_entries(data: dict, fx: FixAction) -> list[str]:
 
 
 def _display_entry(entry: str) -> str:
-    shown = json.dumps(entry, ensure_ascii=False)
+    shown = hide_home(json.dumps(entry, ensure_ascii=False))
     return shown if len(shown) <= MAX_ENTRY_DISPLAY else shown[: MAX_ENTRY_DISPLAY - 1] + "…"
 
 
@@ -162,7 +163,7 @@ def describe_fix(root: str, fx: FixAction) -> list[str]:
         if loaded is None:
             return ["skipped: not valid JSON"] if os.path.isfile(full_path) else []
         text, data = loaded
-        return [f"line {json_value_line(text, e)}: - {_display_entry(e)}" for e in _present_entries(data, fx)]
+        return [f"line {json_value_line(text, e, after_key='allow')}: - {_display_entry(e)}" for e in _present_entries(data, fx)]
 
     return []
 

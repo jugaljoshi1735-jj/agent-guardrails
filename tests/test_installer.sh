@@ -336,6 +336,39 @@ fi
 rm -f "$NOT_A_DIR"
 echo "ok   --project masks the team's settings values, prints the backup, and refuses missing folders"
 
+# 3e. --project says what the new settings turn on and how to share files the repo's .gitignore hides
+SHARE_REPO=$(mktemp -d)
+PLAIN_REPO=$(mktemp -d)
+NOGIT_DIR=$(mktemp -d)
+git init -q "$SHARE_REPO" && git init -q "$PLAIN_REPO"
+printf '.claude/\n.cursor/\n' > "${SHARE_REPO}/.gitignore"
+share_out=$(HOME="$FAKE_HOME" PATH="/usr/bin:/bin" bash "$INSTALLER" --project "$SHARE_REPO" 2>&1)
+plain_out=$(cd "$PLAIN_REPO" && HOME="$FAKE_HOME" PATH="/usr/bin:/bin" bash "$INSTALLER" --project 2>&1)
+nogit_out=$(HOME="$FAKE_HOME" PATH="/usr/bin:/bin" bash "$INSTALLER" --project "$NOGIT_DIR" 2>&1)
+(cd "$SHARE_REPO" && git add -f .claude/settings.json .claude/agent-check.sh .cursor/rules/agent-guardrails.mdc)
+shared_rerun=$(HOME="$FAKE_HOME" PATH="/usr/bin:/bin" bash "$INSTALLER" --project "$SHARE_REPO" 2>&1)
+rm -rf "$SHARE_REPO" "$PLAIN_REPO" "$NOGIT_DIR"
+[[ "$share_out" == *"new file: turns on the agent-guardrails plugin"*"10 deny rules"* ]] || { echo "FAIL a new settings.json must say what it turns on: $share_out"; exit 1; }
+[[ "$share_out" == *"for everyone who opens this repo"* ]] || { echo "FAIL must say committing turns the plugin on for the team: $share_out"; exit 1; }
+[[ "$share_out" == *"git add -f .claude/settings.json .claude/agent-check.sh .cursor/rules/agent-guardrails.mdc"* ]] || { echo "FAIL gitignored files need the git add -f command: $share_out"; exit 1; }
+[[ "$plain_out" == *"  git add .claude/settings.json"* && "$plain_out" != *"add -f"* ]] || { echo "FAIL a repo that does not ignore them needs plain git add, run from the repo: $plain_out"; exit 1; }
+[[ "$nogit_out" != *"git add"* ]] || { echo "FAIL a folder outside git gets no git command: $nogit_out"; exit 1; }
+[[ "$shared_rerun" != *"git add"* ]] || { echo "FAIL files already added need no reminder: $shared_rerun"; exit 1; }
+HOME_ROOT=$(mktemp -d)
+mkdir -p "${HOME_ROOT}/proj" && git init -q "${HOME_ROOT}/proj"
+mkdir -p "${HOME_ROOT}/code/it's" && git init -q "${HOME_ROOT}/code/it's"
+home_out=$(HOME="$HOME_ROOT" PATH="/usr/bin:/bin" bash "$INSTALLER" --project "${HOME_ROOT}/proj" --with-memory 2>&1)
+home_out+=$(HOME="$HOME_ROOT" PATH="/usr/bin:/bin" bash "$INSTALLER" --project "${HOME_ROOT}/proj" 2>&1)
+quoted_out=$(HOME="$HOME_ROOT" PATH="/usr/bin:/bin" bash "$INSTALLER" --project "${HOME_ROOT}/code/it's" 2>&1)
+quoted_cd=$(printf '%s\n' "$quoted_out" | sed -n 's/^  \(cd .*\) && git add .*/\1/p')
+quoted_dir=$(HOME="$HOME_ROOT" bash -c "${quoted_cd} && pwd")
+rm -rf "$HOME_ROOT"
+[[ "$quoted_cd" == "cd ~/"* && "$quoted_out" != *"$HOME_ROOT"* ]] || { echo "FAIL a path that needs quoting must still start with ~: $quoted_out"; exit 1; }
+[[ "$quoted_dir" == */code/"it's" ]] || { echo "FAIL the printed cd must work when pasted: '$quoted_cd' -> '$quoted_dir'"; exit 1; }
+[[ "$home_out" == *"cd ~/proj && git add "* ]] || { echo "FAIL the share command should cd to ~/proj: $home_out"; exit 1; }
+[[ "$home_out" != *"$HOME_ROOT"* ]] || { echo "FAIL printed the home folder instead of ~ (it carries the username): $home_out"; exit 1; }
+echo "ok   --project says what the settings turn on and prints the git add command when the repo ignores them"
+
 # 3d. A re-run that cannot reach GitHub keeps going on the local copy and says it could not check
 OFF_HOME=$(mktemp -d)
 OFF_DIR="${OFF_HOME}/.agent-guardrails"

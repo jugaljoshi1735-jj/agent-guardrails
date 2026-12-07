@@ -166,16 +166,21 @@ class RepoInventory:
         if rel_path.endswith(".local.json"):
             return True
         if rel_path not in self._ignored_cache:
-            try:
-                proc = subprocess.run(
-                    ["git", "-C", self.repo_root, "check-ignore", "-q", "--", rel_path],
-                    capture_output=True,
-                    timeout=10,
-                )
-                self._ignored_cache[rel_path] = proc.returncode == 0
-            except (OSError, subprocess.TimeoutExpired):
-                self._ignored_cache[rel_path] = False
+            self._ignored_cache[rel_path] = git_ignores(self.repo_root, rel_path)
         return self._ignored_cache[rel_path]
+
+
+def git_ignores(repo_root: str, rel_path: str) -> bool:
+    """True when git would leave `rel_path` out of a commit: ignored and not already tracked."""
+    try:
+        proc = subprocess.run(
+            ["git", "-C", repo_root, "check-ignore", "-q", "--", rel_path],
+            capture_output=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return proc.returncode == 0
 
 
 def discover_repository(repo_root: str) -> RepoInventory:
