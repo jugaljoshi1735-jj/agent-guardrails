@@ -13,6 +13,7 @@ Enforces core coding-agent standards, on-demand engineering skills, pre-action s
 | **Skill** | **`root-cause-debug`** | Enforces a fast `red` reproduction signal *before* editing code, 3 ranked falsifiable hypotheses, `[DEBUG-AG]` log cleanup, and a regression test |
 | **Skill** | **`test-at-seam`** | Enforces vertical `red -> green` slices at public interfaces/seams, bans tautological or over-mocked internal tests, and prevents unrequested scope creep |
 | **Skill** | **`lock-in-correction`** | Converts user course-corrections *and* agent wrong turns into compile/type constraints, lint checks, or red-to-green regression tests |
+| **Optional Skill** | **`repo-memory`** *(opt-in per repo)* | Captures verified, non-obvious repo gotchas and human-gated rule proposals in `.agents/memory/lessons.md` (with gitignored `iterations.local.md`) only in opted-in repos, prioritizing tests over prose |
 | **Skill + Subagent** | **`verified-review` + Proof of Work** | Audits every behaviour-affecting change or review with a **different model** (`cross-model-review.sh` or isolated read-only `cross-reviewer` subagent) and ends with a real `## Proof of work` report |
 
 ---
@@ -37,7 +38,7 @@ Start a new session in Cursor or Claude Code (or run `/reload-plugins` in Claude
 
 - **Claude Code:**
   - Writes a modular rule file to `~/.claude/rules/agent-guardrails.md` — **never modifies `~/.claude/CLAUDE.md`**.
-  - Installs the namespaced plugin `agent-guardrails@agent-guardrails` (`agent-guardrails:root-cause-debug`, `agent-guardrails:test-at-seam`, `agent-guardrails:lock-in-correction`, `agent-guardrails:verified-review`), leaving `~/.claude/skills/*` untouched.
+  - Installs the namespaced plugin `agent-guardrails@agent-guardrails` (`agent-guardrails:root-cause-debug`, `agent-guardrails:test-at-seam`, `agent-guardrails:lock-in-correction`, `agent-guardrails:verified-review`, and opt-in `agent-guardrails:repo-memory`), leaving `~/.claude/skills/*` untouched.
   - Its `PreToolUse` hook exits `0` with empty `stdout` when allowed, so any stricter user `PreToolUse` hooks or `permissions.deny` rules in `~/.claude/settings.json` continue to execute and take effect cleanly.
 - **Cursor:**
   - Writes `agent-guardrails-`-prefixed skill folders (`~/.cursor/skills/agent-guardrails-*`), so existing personal skills like `~/.cursor/skills/tdd` or `~/.cursor/skills/diagnosing-bugs` never collide.
@@ -70,6 +71,9 @@ To enable pre-stop verification and rules inside a specific Git repository for a
 
 ```bash
 bash ~/.agent-guardrails/scripts/install.sh --project /path/to/your-repo
+
+# Optional: also initialize opt-in repository memory (.agents/memory/lessons.md + .gitignore entry)
+bash ~/.agent-guardrails/scripts/install.sh --project /path/to/your-repo --with-memory
 ```
 
 ---

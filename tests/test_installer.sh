@@ -19,6 +19,7 @@ mkdir -p \
   "${FAKE_HOME}/.cursor/skills/tdd" \
   "${FAKE_HOME}/.cursor/skills/diagnosing-bugs" \
   "${FAKE_HOME}/.cursor/skills/root-cause-debug" \
+  "${FAKE_HOME}/.cursor/skills/repo-memory" \
   "${FAKE_HOME}/.cursor/agents"
 
 echo "MY PERSONAL CLAUDE.MD CONTENT" > "${FAKE_HOME}/.claude/CLAUDE.md"
@@ -47,6 +48,7 @@ echo "MY PERSONAL SKILL" > "${FAKE_HOME}/.cursor/skills/my-personal-skill/SKILL.
 echo "USER CURSOR TDD SKILL" > "${FAKE_HOME}/.cursor/skills/tdd/SKILL.md"
 echo "USER CURSOR DIAGNOSING BUGS SKILL" > "${FAKE_HOME}/.cursor/skills/diagnosing-bugs/SKILL.md"
 echo "USER CURSOR ROOT CAUSE DEBUG SKILL" > "${FAKE_HOME}/.cursor/skills/root-cause-debug/SKILL.md"
+echo "USER CURSOR REPO MEMORY SKILL" > "${FAKE_HOME}/.cursor/skills/repo-memory/SKILL.md"
 echo "MY PERSONAL AGENT" > "${FAKE_HOME}/.cursor/agents/personal-agent.md"
 cat << 'EOF' > "${FAKE_HOME}/.cursor/hooks.json"
 {
@@ -102,13 +104,14 @@ assert open(f"{home}/.cursor/skills/my-personal-skill/SKILL.md").read().strip() 
 assert open(f"{home}/.cursor/skills/tdd/SKILL.md").read().strip() == "USER CURSOR TDD SKILL"
 assert open(f"{home}/.cursor/skills/diagnosing-bugs/SKILL.md").read().strip() == "USER CURSOR DIAGNOSING BUGS SKILL"
 assert open(f"{home}/.cursor/skills/root-cause-debug/SKILL.md").read().strip() == "USER CURSOR ROOT CAUSE DEBUG SKILL"
+assert open(f"{home}/.cursor/skills/repo-memory/SKILL.md").read().strip() == "USER CURSOR REPO MEMORY SKILL"
 assert open(f"{home}/.cursor/agents/personal-agent.md").read().strip() == "MY PERSONAL AGENT"
 
-# All 4 namespaced Cursor skills + 3 hook scripts installed cleanly
+# All 5 namespaced Cursor skills + 3 hook scripts installed cleanly
 assert os.path.isfile(f"{home}/.claude/rules/agent-guardrails.md")
 assert os.path.isfile(f"{home}/.cursor/rules/agent-guardrails.mdc")
 assert os.path.isfile(f"{home}/.cursor/agents/agent-guardrails-cross-reviewer.md")
-for slug in ("verified-review", "lock-in-correction", "root-cause-debug", "test-at-seam"):
+for slug in ("verified-review", "lock-in-correction", "root-cause-debug", "test-at-seam", "repo-memory"):
     sfile = f"{home}/.cursor/skills/agent-guardrails-{slug}/SKILL.md"
     assert os.path.isfile(sfile), f"Missing {sfile}"
     assert f"name: agent-guardrails-{slug}" in open(sfile).read(), f"Bad frontmatter name in {sfile}"
@@ -178,7 +181,36 @@ assert len(glob.glob(f"{repo}/.claude/settings.json.bak.*")) == 1
 assert open(f"{repo}/.claude/agent-check.sh").read().strip() == "CUSTOM CHECK"
 assert open(f"{repo}/.cursor/rules/team.mdc").read().strip() == "EXISTING PROJECT CURSOR RULE"
 assert os.path.isfile(f"{repo}/.cursor/rules/agent-guardrails.mdc")
-print("ok   --project handles null maps, backs up settings.json, and defaults to '.'")
+assert not os.path.exists(f"{repo}/.agents/memory"), "Default --project must NOT create .agents/memory without --with-memory"
+print("ok   --project handles null maps, backs up settings.json, defaults to '.', and skips repo-memory unless opted in")
+PY
+
+# 3a. Test opt-in --project --with-memory (rejects missing --project, handles absent & no-newline .gitignore, preserves existing lessons.md)
+if HOME="$FAKE_HOME" bash "$INSTALLER" --with-memory >/dev/null 2>&1; then
+  echo "FAIL --with-memory without --project should exit non-zero"
+  exit 1
+fi
+
+rm -f "${TARGET_REPO}/.gitignore"
+(cd "$TARGET_REPO" && HOME="$FAKE_HOME" bash "$INSTALLER" --project --with-memory >/dev/null)
+[[ "$(cat "${TARGET_REPO}/.gitignore")" == ".agents/memory/*.local.md" ]] || { echo "FAIL absent .gitignore init failed"; exit 1; }
+
+printf 'node_modules/' > "${TARGET_REPO}/.gitignore"
+(cd "$TARGET_REPO" && HOME="$FAKE_HOME" bash "$INSTALLER" --project --with-memory >/dev/null)
+echo "CUSTOM TEAM LESSON" >> "${TARGET_REPO}/.agents/memory/lessons.md"
+(cd "$TARGET_REPO" && HOME="$FAKE_HOME" bash "$INSTALLER" --project >/dev/null)
+(cd "$TARGET_REPO" && HOME="$FAKE_HOME" bash "$INSTALLER" --project --with-memory >/dev/null)
+
+python3 - "$TARGET_REPO" <<'PY'
+import os
+import sys
+
+repo = sys.argv[1]
+lessons = open(f"{repo}/.agents/memory/lessons.md").read()
+assert "CUSTOM TEAM LESSON" in lessons, "Existing lessons.md was clobbered!"
+gi_lines = open(f"{repo}/.gitignore").read().splitlines()
+assert gi_lines == ["node_modules/", ".agents/memory/*.local.md"], gi_lines
+print("ok   --project --with-memory validates flags and initializes lessons.md & .gitignore idempotently")
 PY
 
 # 3b. Test mock claude CLI success/failure reporting & non-git AG_INSTALL_DIR protection
@@ -222,7 +254,7 @@ home = sys.argv[1]
 assert not os.path.exists(f"{home}/.claude/rules/agent-guardrails.md")
 assert not os.path.exists(f"{home}/.cursor/rules/agent-guardrails.mdc")
 assert not os.path.exists(f"{home}/.cursor/hooks/agent-guardrails")
-for slug in ("verified-review", "lock-in-correction", "root-cause-debug", "test-at-seam"):
+for slug in ("verified-review", "lock-in-correction", "root-cause-debug", "test-at-seam", "repo-memory"):
     assert not os.path.exists(f"{home}/.cursor/skills/agent-guardrails-{slug}")
 
 # User's own overlapping skills & hooks remain completely intact
@@ -231,6 +263,7 @@ assert open(f"{home}/.claude/skills/root-cause-debug/SKILL.md").read().strip() =
 assert open(f"{home}/.cursor/rules/personal.mdc").read().strip() == "MY PERSONAL CURSOR RULE"
 assert open(f"{home}/.cursor/skills/tdd/SKILL.md").read().strip() == "USER CURSOR TDD SKILL"
 assert open(f"{home}/.cursor/skills/root-cause-debug/SKILL.md").read().strip() == "USER CURSOR ROOT CAUSE DEBUG SKILL"
+assert open(f"{home}/.cursor/skills/repo-memory/SKILL.md").read().strip() == "USER CURSOR REPO MEMORY SKILL"
 
 hooks = json.load(open(f"{home}/.cursor/hooks.json"))["hooks"]
 assert hooks["beforeShellExecution"] == [{"command": "~/.cursor/hooks/existing-user-git-guard.sh"}]

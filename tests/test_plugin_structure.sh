@@ -19,6 +19,7 @@ required_files = [
     "plugins/agent-guardrails/skills/verified-review/SKILL.md",
     "plugins/agent-guardrails/skills/root-cause-debug/SKILL.md",
     "plugins/agent-guardrails/skills/test-at-seam/SKILL.md",
+    "plugins/agent-guardrails/skills/repo-memory/SKILL.md",
     "plugins/agent-guardrails/scripts/pre-tool-guard.sh",
     "plugins/agent-guardrails/scripts/stop-check.sh",
     "plugins/agent-guardrails/scripts/cross-model-review.sh",
@@ -54,6 +55,7 @@ for mdpath in [
     "plugins/agent-guardrails/skills/verified-review/SKILL.md",
     "plugins/agent-guardrails/skills/root-cause-debug/SKILL.md",
     "plugins/agent-guardrails/skills/test-at-seam/SKILL.md",
+    "plugins/agent-guardrails/skills/repo-memory/SKILL.md",
     "cursor/agents/agent-guardrails-cross-reviewer.md",
     "cursor/skills/agent-guardrails-verified-review/SKILL.md",
 ]:

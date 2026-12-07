@@ -7,7 +7,7 @@
 #   Local checkout install:
 #     bash scripts/install.sh [--cursor-only | --claude-only]
 #   Add to a specific repository without overriding existing repo settings:
-#     bash scripts/install.sh --project [/path/to/repo]
+#     bash scripts/install.sh --project [/path/to/repo] [--with-memory]
 #   Cleanly remove only agent-guardrails entries:
 #     bash scripts/install.sh --uninstall
 set -euo pipefail
@@ -175,7 +175,7 @@ install_cursor_user() {
   cp "${ROOT_DIR}/cursor/agents/agent-guardrails-cross-reviewer.md" "${HOME}/.cursor/agents/agent-guardrails-cross-reviewer.md"
   cp "${ROOT_DIR}/cursor/skills/agent-guardrails-verified-review/SKILL.md" "${HOME}/.cursor/skills/agent-guardrails-verified-review/SKILL.md"
 
-  for slug in "lock-in-correction" "root-cause-debug" "test-at-seam"; do
+  for slug in "lock-in-correction" "root-cause-debug" "test-at-seam" "repo-memory"; do
     install_cursor_derived_skill "$slug"
   done
 
@@ -188,7 +188,7 @@ install_cursor_user() {
     "${HOME}/.cursor/hooks/agent-guardrails/cross-model-review.sh"
 
   json_merge_tool "cursor-hooks-add" "${HOME}/.cursor/hooks.json" "$CURSOR_GUARD_CMD" "$CURSOR_STOP_CMD"
-  echo "✔ Cursor: installed additive rules, 4 skills, subagent, and pre-tool/stop hooks under ~/.cursor/ (existing configs preserved)."
+  echo "✔ Cursor: installed additive rules, 5 skills, subagent, and pre-tool/stop hooks under ~/.cursor/ (existing configs preserved)."
 }
 
 install_claude_user() {
@@ -225,6 +225,7 @@ install_claude_user() {
 
 install_project() {
   local target_repo="$1"
+  local with_memory="$2"
   mkdir -p "${target_repo}/.claude" "${target_repo}/.cursor/rules"
 
   json_merge_tool "project-settings-merge" "${target_repo}/.claude/settings.json" "${ROOT_DIR}/templates/project-settings.json"
@@ -239,6 +240,31 @@ install_project() {
     echo "✔ Created starter ${target_repo}/.claude/agent-check.sh (used by both Claude Code and Cursor)."
   else
     echo "ℹ Kept existing agent-check.sh untouched."
+  fi
+
+  if [ "$with_memory" = "1" ]; then
+    mkdir -p "${target_repo}/.agents/memory"
+    if [ ! -f "${target_repo}/.agents/memory/lessons.md" ]; then
+      cat << 'EOF' > "${target_repo}/.agents/memory/lessons.md"
+# Repository Engineering Lessons
+
+Verified, non-obvious repository gotchas that cannot be enforced deterministically by a test or linter (capped at 40 active entries).
+
+## Proposed Rules (Awaiting Human Approval)
+EOF
+      echo "✔ Initialized optional ${target_repo}/.agents/memory/lessons.md."
+    else
+      echo "ℹ Kept existing ${target_repo}/.agents/memory/lessons.md untouched."
+    fi
+
+    local gitignore="${target_repo}/.gitignore"
+    if [ ! -f "$gitignore" ] || ! grep -qxF ".agents/memory/*.local.md" "$gitignore"; then
+      if [ -f "$gitignore" ] && [ -s "$gitignore" ] && [ "$(tail -c 1 "$gitignore" | wc -l | tr -d ' ')" = "0" ]; then
+        printf '\n' >> "$gitignore"
+      fi
+      printf '.agents/memory/*.local.md\n' >> "$gitignore"
+      echo "✔ Added .agents/memory/*.local.md to ${gitignore}."
+    fi
   fi
 }
 
@@ -258,6 +284,7 @@ uninstall_all() {
     "${HOME}/.cursor/skills/agent-guardrails-lock-in-correction" \
     "${HOME}/.cursor/skills/agent-guardrails-root-cause-debug" \
     "${HOME}/.cursor/skills/agent-guardrails-test-at-seam" \
+    "${HOME}/.cursor/skills/agent-guardrails-repo-memory" \
     "${HOME}/.cursor/hooks/agent-guardrails"
   json_merge_tool "cursor-hooks-remove" "${HOME}/.cursor/hooks.json" "$CURSOR_GUARD_CMD" "$CURSOR_STOP_CMD"
 
@@ -266,11 +293,13 @@ uninstall_all() {
 
 MODE="both"
 PROJECT_DIR=""
+WITH_MEMORY="0"
 while [ $# -gt 0 ]; do
   case "$1" in
     --cursor-only) MODE="cursor"; shift ;;
     --claude-only) MODE="claude"; shift ;;
     --uninstall) MODE="uninstall"; shift ;;
+    --with-memory) WITH_MEMORY="1"; shift ;;
     --project)
       MODE="project"
       if [ $# -ge 2 ] && [[ "${2:-}" != --* ]]; then
@@ -292,9 +321,14 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+if [ "$WITH_MEMORY" = "1" ] && [ "$MODE" != "project" ]; then
+  echo "Error: --with-memory requires --project." >&2
+  exit 1
+fi
+
 case "$MODE" in
   uninstall) uninstall_all ;;
-  project) install_project "$PROJECT_DIR" ;;
+  project) install_project "$PROJECT_DIR" "$WITH_MEMORY" ;;
   cursor) install_cursor_user ;;
   claude) install_claude_user ;;
   both)
