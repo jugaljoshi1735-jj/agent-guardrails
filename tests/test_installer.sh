@@ -8,31 +8,60 @@ FAKE_HOME=$(mktemp -d)
 TARGET_REPO=$(mktemp -d)
 trap 'rm -rf "$FAKE_HOME" "$TARGET_REPO"' EXIT
 
-# 1. Seed pre-existing personal Claude Code & Cursor configs that MUST NOT be overridden
+# 1. Seed pre-existing personal Claude Code & Cursor configs — including overlapping skill names
+#    (tdd, diagnosing-bugs, root-cause-debug) and existing beforeShellExecution/beforeReadFile/stop hooks!
 mkdir -p \
   "${FAKE_HOME}/.claude/rules" \
+  "${FAKE_HOME}/.claude/skills/tdd" \
+  "${FAKE_HOME}/.claude/skills/root-cause-debug" \
   "${FAKE_HOME}/.cursor/rules" \
   "${FAKE_HOME}/.cursor/skills/my-personal-skill" \
+  "${FAKE_HOME}/.cursor/skills/tdd" \
+  "${FAKE_HOME}/.cursor/skills/diagnosing-bugs" \
+  "${FAKE_HOME}/.cursor/skills/root-cause-debug" \
   "${FAKE_HOME}/.cursor/agents"
 
 echo "MY PERSONAL CLAUDE.MD CONTENT" > "${FAKE_HOME}/.claude/CLAUDE.md"
 echo "MY EXISTING MODULAR RULE" > "${FAKE_HOME}/.claude/rules/personal.md"
+echo "USER CLAUDE TDD SKILL" > "${FAKE_HOME}/.claude/skills/tdd/SKILL.md"
+echo "USER CLAUDE DEBUG SKILL" > "${FAKE_HOME}/.claude/skills/root-cause-debug/SKILL.md"
 cat << 'EOF' > "${FAKE_HOME}/.claude/settings.json"
 {
   "model": "opus",
   "permissions": {
     "deny": ["Bash(sudo:*)"]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [{"type": "command", "command": "~/.claude/hooks/user-git-guard.sh"}]
+      }
+    ]
   }
 }
 EOF
 
 echo "MY PERSONAL CURSOR RULE" > "${FAKE_HOME}/.cursor/rules/personal.mdc"
 echo "MY PERSONAL SKILL" > "${FAKE_HOME}/.cursor/skills/my-personal-skill/SKILL.md"
+echo "USER CURSOR TDD SKILL" > "${FAKE_HOME}/.cursor/skills/tdd/SKILL.md"
+echo "USER CURSOR DIAGNOSING BUGS SKILL" > "${FAKE_HOME}/.cursor/skills/diagnosing-bugs/SKILL.md"
+echo "USER CURSOR ROOT CAUSE DEBUG SKILL" > "${FAKE_HOME}/.cursor/skills/root-cause-debug/SKILL.md"
 echo "MY PERSONAL AGENT" > "${FAKE_HOME}/.cursor/agents/personal-agent.md"
 cat << 'EOF' > "${FAKE_HOME}/.cursor/hooks.json"
 {
   "version": 1,
   "hooks": {
+    "beforeShellExecution": [
+      {
+        "command": "~/.cursor/hooks/existing-user-git-guard.sh"
+      }
+    ],
+    "beforeReadFile": [
+      {
+        "command": "~/.cursor/hooks/existing-user-secret-guard.sh"
+      }
+    ],
     "afterFileEdit": [
       {
         "command": "prettier --write"
@@ -47,10 +76,9 @@ cat << 'EOF' > "${FAKE_HOME}/.cursor/hooks.json"
 }
 EOF
 
-# 2. Run installer (with empty PATH for claude so we test pure file/JSON behavior deterministically)
+# 2. Run installer twice to verify zero-corruption & idempotency
 install_out=$(HOME="$FAKE_HOME" PATH="/usr/bin:/bin" bash "$INSTALLER" 2>&1)
 [[ "$install_out" != *"AG_OLLAMA_REVIEW_MODEL"* ]] || { echo "FAIL unexpected Ollama prompt in install output: $install_out"; exit 1; }
-# Run a second time to verify idempotency (no duplicate stop hooks)
 HOME="$FAKE_HOME" PATH="/usr/bin:/bin" bash "$INSTALLER" >/dev/null
 
 python3 - "$FAKE_HOME" <<'PY'
@@ -60,32 +88,73 @@ import sys
 
 home = sys.argv[1]
 
-# Pre-existing files untouched byte-for-byte
+# Every pre-existing file, personal overlapping skill, and user hook untouched byte-for-byte
 assert open(f"{home}/.claude/CLAUDE.md").read().strip() == "MY PERSONAL CLAUDE.MD CONTENT"
 assert open(f"{home}/.claude/rules/personal.md").read().strip() == "MY EXISTING MODULAR RULE"
-assert json.load(open(f"{home}/.claude/settings.json"))["permissions"]["deny"] == ["Bash(sudo:*)"]
+assert open(f"{home}/.claude/skills/tdd/SKILL.md").read().strip() == "USER CLAUDE TDD SKILL"
+assert open(f"{home}/.claude/skills/root-cause-debug/SKILL.md").read().strip() == "USER CLAUDE DEBUG SKILL"
+claude_settings = json.load(open(f"{home}/.claude/settings.json"))
+assert claude_settings["permissions"]["deny"] == ["Bash(sudo:*)"]
+assert claude_settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"] == "~/.claude/hooks/user-git-guard.sh"
+
 assert open(f"{home}/.cursor/rules/personal.mdc").read().strip() == "MY PERSONAL CURSOR RULE"
 assert open(f"{home}/.cursor/skills/my-personal-skill/SKILL.md").read().strip() == "MY PERSONAL SKILL"
+assert open(f"{home}/.cursor/skills/tdd/SKILL.md").read().strip() == "USER CURSOR TDD SKILL"
+assert open(f"{home}/.cursor/skills/diagnosing-bugs/SKILL.md").read().strip() == "USER CURSOR DIAGNOSING BUGS SKILL"
+assert open(f"{home}/.cursor/skills/root-cause-debug/SKILL.md").read().strip() == "USER CURSOR ROOT CAUSE DEBUG SKILL"
 assert open(f"{home}/.cursor/agents/personal-agent.md").read().strip() == "MY PERSONAL AGENT"
 
-# New additive files installed
+# All 4 namespaced Cursor skills + 3 hook scripts installed cleanly
 assert os.path.isfile(f"{home}/.claude/rules/agent-guardrails.md")
 assert os.path.isfile(f"{home}/.cursor/rules/agent-guardrails.mdc")
 assert os.path.isfile(f"{home}/.cursor/agents/agent-guardrails-cross-reviewer.md")
-assert os.path.isfile(f"{home}/.cursor/skills/agent-guardrails-verified-review/SKILL.md")
-lock_skill = open(f"{home}/.cursor/skills/agent-guardrails-lock-in-correction/SKILL.md").read()
-assert "name: agent-guardrails-lock-in-correction" in lock_skill
-assert os.access(f"{home}/.cursor/hooks/agent-guardrails/cursor-stop-check.sh", os.X_OK)
-assert os.access(f"{home}/.cursor/hooks/agent-guardrails/cross-model-review.sh", os.X_OK)
+for slug in ("verified-review", "lock-in-correction", "root-cause-debug", "test-at-seam"):
+    sfile = f"{home}/.cursor/skills/agent-guardrails-{slug}/SKILL.md"
+    assert os.path.isfile(sfile), f"Missing {sfile}"
+    assert f"name: agent-guardrails-{slug}" in open(sfile).read(), f"Bad frontmatter name in {sfile}"
 
-# Cursor hooks.json merged & idempotent (1 existing stop hook + 1 agent-guardrails stop hook)
-hooks = json.load(open(f"{home}/.cursor/hooks.json"))
-assert hooks["hooks"]["afterFileEdit"] == [{"command": "prettier --write"}]
-assert len(hooks["hooks"]["stop"]) == 2, hooks["hooks"]["stop"]
-assert hooks["hooks"]["stop"][0] == {"command": "echo existing-user-stop-hook"}
-assert "cursor-stop-check.sh" in hooks["hooks"]["stop"][1]["command"]
-print("ok   user install preserves all existing Claude & Cursor configs and is idempotent")
+for script in ("cursor-stop-check.sh", "pre-tool-guard.sh", "cross-model-review.sh"):
+    assert os.access(f"{home}/.cursor/hooks/agent-guardrails/{script}", os.X_OK)
+
+# Cursor hooks.json merged & idempotent across all 3 events while preserving existing user hooks
+hooks = json.load(open(f"{home}/.cursor/hooks.json"))["hooks"]
+assert hooks["afterFileEdit"] == [{"command": "prettier --write"}]
+
+assert len(hooks["beforeShellExecution"]) == 2, hooks["beforeShellExecution"]
+assert hooks["beforeShellExecution"][0] == {"command": "~/.cursor/hooks/existing-user-git-guard.sh"}
+assert "pre-tool-guard.sh" in hooks["beforeShellExecution"][1]["command"]
+
+assert len(hooks["beforeReadFile"]) == 2, hooks["beforeReadFile"]
+assert hooks["beforeReadFile"][0] == {"command": "~/.cursor/hooks/existing-user-secret-guard.sh"}
+assert "pre-tool-guard.sh" in hooks["beforeReadFile"][1]["command"]
+
+assert len(hooks["stop"]) == 2, hooks["stop"]
+assert hooks["stop"][0] == {"command": "echo existing-user-stop-hook"}
+assert "cursor-stop-check.sh" in hooks["stop"][1]["command"]
+print("ok   user install preserves all existing hooks & overlapping user skills without corruption")
 PY
+
+# 2b. Test malformed user hooks.json is NEVER corrupted or overwritten
+MALFORMED_HOME=$(mktemp -d)
+mkdir -p "${MALFORMED_HOME}/.cursor"
+echo '{ broken json // user comment' > "${MALFORMED_HOME}/.cursor/hooks.json"
+if HOME="$MALFORMED_HOME" PATH="/usr/bin:/bin" bash "$INSTALLER" --cursor-only >/dev/null 2>&1; then
+  echo "FAIL installer should refuse malformed hooks.json rather than overwriting it"
+  rm -rf "$MALFORMED_HOME"
+  exit 1
+fi
+[[ "$(cat "${MALFORMED_HOME}/.cursor/hooks.json")" == "{ broken json // user comment" ]] || { echo "FAIL malformed hooks.json was modified!"; exit 1; }
+rm -rf "$MALFORMED_HOME"
+echo "ok   malformed user hooks.json refused safely without corruption"
+
+# 2c. Test --uninstall on a hooks.json without a "hooks" key leaves it byte-for-byte untouched
+MINIMAL_HOME=$(mktemp -d)
+mkdir -p "${MINIMAL_HOME}/.cursor"
+printf '{"hooks": {"afterFileEdit": [{"command": "prettier"}]}}\n' > "${MINIMAL_HOME}/.cursor/hooks.json"
+HOME="$MINIMAL_HOME" PATH="/usr/bin:/bin" bash "$INSTALLER" --uninstall >/dev/null
+[[ "$(cat "${MINIMAL_HOME}/.cursor/hooks.json")" == '{"hooks": {"afterFileEdit": [{"command": "prettier"}]}}' ]] || { echo "FAIL minimal hooks.json mutated!"; exit 1; }
+rm -rf "$MINIMAL_HOME"
+echo "ok   --uninstall leaves hooks.json without hooks key byte-for-byte untouched"
 
 # 3. Test --project zero-override merge (including null enabledPlugins & default '.' arg)
 mkdir -p "${TARGET_REPO}/.claude" "${TARGET_REPO}/.cursor/rules"
@@ -141,7 +210,7 @@ fi
 rm -rf "$NON_GIT_DIR"
 echo "ok   claude CLI status reporting and non-git bootstrap directory protection verified"
 
-# 4. Test --uninstall leaves all pre-existing user files and hooks intact
+# 4. Test --uninstall leaves all pre-existing user files, overlapping skills, and user hooks intact
 HOME="$FAKE_HOME" PATH="/usr/bin:/bin" bash "$INSTALLER" --uninstall >/dev/null
 
 python3 - "$FAKE_HOME" <<'PY'
@@ -153,10 +222,20 @@ home = sys.argv[1]
 assert not os.path.exists(f"{home}/.claude/rules/agent-guardrails.md")
 assert not os.path.exists(f"{home}/.cursor/rules/agent-guardrails.mdc")
 assert not os.path.exists(f"{home}/.cursor/hooks/agent-guardrails")
+for slug in ("verified-review", "lock-in-correction", "root-cause-debug", "test-at-seam"):
+    assert not os.path.exists(f"{home}/.cursor/skills/agent-guardrails-{slug}")
+
+# User's own overlapping skills & hooks remain completely intact
 assert open(f"{home}/.claude/CLAUDE.md").read().strip() == "MY PERSONAL CLAUDE.MD CONTENT"
+assert open(f"{home}/.claude/skills/root-cause-debug/SKILL.md").read().strip() == "USER CLAUDE DEBUG SKILL"
 assert open(f"{home}/.cursor/rules/personal.mdc").read().strip() == "MY PERSONAL CURSOR RULE"
-hooks = json.load(open(f"{home}/.cursor/hooks.json"))
-assert hooks["hooks"]["afterFileEdit"] == [{"command": "prettier --write"}]
-assert hooks["hooks"]["stop"] == [{"command": "echo existing-user-stop-hook"}]
-print("ok   --uninstall cleanly removes only agent-guardrails entries")
+assert open(f"{home}/.cursor/skills/tdd/SKILL.md").read().strip() == "USER CURSOR TDD SKILL"
+assert open(f"{home}/.cursor/skills/root-cause-debug/SKILL.md").read().strip() == "USER CURSOR ROOT CAUSE DEBUG SKILL"
+
+hooks = json.load(open(f"{home}/.cursor/hooks.json"))["hooks"]
+assert hooks["beforeShellExecution"] == [{"command": "~/.cursor/hooks/existing-user-git-guard.sh"}]
+assert hooks["beforeReadFile"] == [{"command": "~/.cursor/hooks/existing-user-secret-guard.sh"}]
+assert hooks["afterFileEdit"] == [{"command": "prettier --write"}]
+assert hooks["stop"] == [{"command": "echo existing-user-stop-hook"}]
+print("ok   --uninstall cleanly removes only agent-guardrails entries while preserving all user hooks & skills")
 PY

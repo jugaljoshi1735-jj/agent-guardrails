@@ -2,16 +2,18 @@
 
 One-command, **zero-override** engineering guardrails for teams using **Claude Code** and **Cursor**.
 
-Enforces 5 core coding-agent standards plus a deterministic pre-stop verification hook without clobbering any developer's existing `CLAUDE.md`, `settings.json`, `.cursor/rules`, skills, or hooks:
+Enforces core coding-agent standards, on-demand engineering skills, pre-action safety hooks, and a deterministic pre-stop verification hook—without clobbering or corrupting any developer's existing `CLAUDE.md`, `settings.json`, `.cursor/rules`, personal skills (`tdd`, `diagnosing-bugs`, etc.), or existing hooks:
 
-| Guardrail | How It Works |
-| :--- | :--- |
-| **1. Minimal, timeless comments** | Always-on modular rule + diff-narration lint in `agent-check.sh` — comment only non-obvious *why* invariants that stay universally true |
-| **2. Deterministic guardrails on wrong turns** | `lock-in-correction` skill converts user course-corrections *and* agent wrong turns into compile/type constraints, lint checks, or red-to-green regression tests |
-| **3. Mandatory cross-model code review** | `verified-review` skill audits every behaviour-affecting change or review with a different model (`cross-model-review.sh` external/local CLI or isolated read-only `cross-reviewer` subagent) |
-| **4. Proof of work** | Requires a structured `## Proof of work` report with real commands, exit codes, before/after behaviour, and author vs. reviewer model IDs |
-| **5. DRY & pattern hygiene** | Requires behaviour-based search before writing code and deletes/consolidates touched duplicate patterns so future agents don't copy tech debt |
-| **Deterministic Pre-Stop Hook** | Automatically runs `.claude/agent-check.sh` or `.cursor/agent-check.sh` (with `CI=true` and 1-retry loop protection) before the agent finishes with uncommitted edits |
+| Layer | Guardrail | How It Works |
+| :--- | :--- | :--- |
+| **Pre-Tool Hook** | **Destructive Git & `--no-verify` Guard** | Blocks worktree-wiping commands (`git reset --hard`, `git checkout .`, `git restore .`, `git clean -f`, `git branch -D`, `git stash drop/clear`), force-pushes, hook bypasses (`--no-verify` / `commit -n`), and catastrophic `rm -rf`—while allowing normal commits and feature-branch pushes |
+| **Pre-Tool Hook** | **Secret & `.env` Read/Edit Guard** | Blocks reading or modifying `.env`, `.env.*`, `*.pem`, `*.key`, `id_rsa*`, `.npmrc`, `~/.aws/credentials`, `secrets.*`, and `credentials.*` (while allowing `.env.example` / `.sample` / `.template`) |
+| **Stop Hook** | **Deterministic Pre-Stop Check** | Automatically runs `.claude/agent-check.sh` or `.cursor/agent-check.sh` (with `CI=true` and 1-retry loop protection) before the agent finishes with uncommitted edits |
+| **Always-on Rules** | **Timeless Comments & DRY Hygiene** | Comment only non-obvious *why* invariants that stay universally true; search by behaviour before writing new code and clean up touched duplicate patterns |
+| **Skill** | **`root-cause-debug`** | Enforces a fast `red` reproduction signal *before* editing code, 3 ranked falsifiable hypotheses, `[DEBUG-AG]` log cleanup, and a regression test |
+| **Skill** | **`test-at-seam`** | Enforces vertical `red -> green` slices at public interfaces/seams, bans tautological or over-mocked internal tests, and prevents unrequested scope creep |
+| **Skill** | **`lock-in-correction`** | Converts user course-corrections *and* agent wrong turns into compile/type constraints, lint checks, or red-to-green regression tests |
+| **Skill + Subagent** | **`verified-review` + Proof of Work** | Audits every behaviour-affecting change or review with a **different model** (`cross-model-review.sh` or isolated read-only `cross-reviewer` subagent) and ends with a real `## Proof of work` report |
 
 ---
 
@@ -31,14 +33,16 @@ bash ~/.agent-guardrails/scripts/install.sh
 
 Start a new session in Cursor or Claude Code (or run `/reload-plugins` in Claude Code).
 
-### Why Existing Developer Setups Are Never Overridden
+### Why Existing Hooks & Skills Are Never Corrupted
 
 - **Claude Code:**
   - Writes a modular rule file to `~/.claude/rules/agent-guardrails.md` — **never modifies `~/.claude/CLAUDE.md`**.
-  - Installs the namespaced plugin `agent-guardrails@agent-guardrails` via `claude plugin`, preserving all existing `permissions`, `mcpServers`, `model`, and plugins in `~/.claude/settings.json`.
+  - Installs the namespaced plugin `agent-guardrails@agent-guardrails` (`agent-guardrails:root-cause-debug`, `agent-guardrails:test-at-seam`, `agent-guardrails:lock-in-correction`, `agent-guardrails:verified-review`), leaving `~/.claude/skills/*` untouched.
+  - Its `PreToolUse` hook exits `0` with empty `stdout` when allowed, so any stricter user `PreToolUse` hooks or `permissions.deny` rules in `~/.claude/settings.json` continue to execute and take effect cleanly.
 - **Cursor:**
-  - Writes namespaced files (`~/.cursor/rules/agent-guardrails.mdc`, `~/.cursor/skills/agent-guardrails-*`, `~/.cursor/agents/agent-guardrails-cross-reviewer.md`, `~/.cursor/hooks/agent-guardrails/*`).
-  - Surgically merges only its `stop` hook entry into `~/.cursor/hooks.json` (backing up your existing `hooks.json` first and preserving every existing hook).
+  - Writes `agent-guardrails-`-prefixed skill folders (`~/.cursor/skills/agent-guardrails-*`), so existing personal skills like `~/.cursor/skills/tdd` or `~/.cursor/skills/diagnosing-bugs` never collide.
+  - Atomically merges its `beforeShellExecution`, `beforeReadFile`, and `stop` entries into `~/.cursor/hooks.json` (with a timestamped `.bak` backup, refusing malformed JSON rather than corrupting it, and preserving every existing user hook in those arrays).
+- **Optional guard toggles:** If you already run a custom git or secret hook and want to disable either built-in pre-tool check, export `AG_DISABLE_GIT_GUARD=1` or `AG_DISABLE_SECRET_GUARD=1`.
 
 ---
 
@@ -50,7 +54,7 @@ To run reviews across **different model families** locally:
 
 ```bash
 # Option A: 100% offline local Ollama model on your Mac
-export AG_OLLAMA_REVIEW_MODEL="gemma4:26b"   # or qwen3.5:9b
+export AG_OLLAMA_REVIEW_MODEL="gemma4:26b"
 
 # Option B: Any approved CLI command (env var or ~/.config/agent-guardrails/reviewer-cmd)
 export AG_CROSS_REVIEW_CMD="gemini -p 'Review this git diff'"
@@ -67,11 +71,6 @@ To enable pre-stop verification and rules inside a specific Git repository for a
 ```bash
 bash ~/.agent-guardrails/scripts/install.sh --project /path/to/your-repo
 ```
-
-This non-destructively:
-1. Deep-merges `agent-guardrails` into `.claude/settings.json`.
-2. Adds `.cursor/rules/agent-guardrails.mdc`.
-3. Creates `.claude/agent-check.sh` (used automatically by **both** Claude Code and Cursor pre-stop hooks) if no `agent-check.sh` exists yet.
 
 ---
 
@@ -91,6 +90,7 @@ bash ~/.agent-guardrails/scripts/install.sh --uninstall
 
 ```bash
 bash tests/test_plugin_structure.sh
+bash tests/test_pre_tool_guard.sh
 bash tests/test_stop_check.sh
 bash tests/test_installer.sh
 ```

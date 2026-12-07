@@ -17,6 +17,9 @@ required_files = [
     "plugins/agent-guardrails/agents/cross-reviewer.md",
     "plugins/agent-guardrails/skills/lock-in-correction/SKILL.md",
     "plugins/agent-guardrails/skills/verified-review/SKILL.md",
+    "plugins/agent-guardrails/skills/root-cause-debug/SKILL.md",
+    "plugins/agent-guardrails/skills/test-at-seam/SKILL.md",
+    "plugins/agent-guardrails/scripts/pre-tool-guard.sh",
     "plugins/agent-guardrails/scripts/stop-check.sh",
     "plugins/agent-guardrails/scripts/cross-model-review.sh",
     "cursor/rules/agent-guardrails.mdc",
@@ -49,6 +52,8 @@ for mdpath in [
     "plugins/agent-guardrails/agents/cross-reviewer.md",
     "plugins/agent-guardrails/skills/lock-in-correction/SKILL.md",
     "plugins/agent-guardrails/skills/verified-review/SKILL.md",
+    "plugins/agent-guardrails/skills/root-cause-debug/SKILL.md",
+    "plugins/agent-guardrails/skills/test-at-seam/SKILL.md",
     "cursor/agents/agent-guardrails-cross-reviewer.md",
     "cursor/skills/agent-guardrails-verified-review/SKILL.md",
 ]:
@@ -65,18 +70,19 @@ with open("cursor/rules/agent-guardrails.mdc", encoding="utf-8") as f:
 assert mdc.startswith("---\n") and "alwaysApply: true" in mdc.split("---\n", 2)[1]
 
 for shpath in [
+    "plugins/agent-guardrails/scripts/pre-tool-guard.sh",
     "plugins/agent-guardrails/scripts/stop-check.sh",
     "plugins/agent-guardrails/scripts/cross-model-review.sh",
     "cursor/hooks/cursor-stop-check.sh",
     "templates/agent-check.sh",
     "scripts/install.sh",
+    "tests/test_pre_tool_guard.sh",
     "tests/test_stop_check.sh",
     "tests/test_plugin_structure.sh",
     "tests/test_installer.sh",
 ]:
     assert os.access(shpath, os.X_OK), f"Script is not executable (+x): {shpath}"
 
-# Deterministic check: ensure zero internal company/legacy prefixes remain anywhere in repo
 forbidden = re.compile(r"(bigbasket|\bbb-|\bBB_|UptimeSquad|BBInstant|Supernova)", re.IGNORECASE)
 for root, dirs, files in os.walk("."):
     if ".git" in dirs:
@@ -89,6 +95,10 @@ for root, dirs, files in os.walk("."):
             content = f.read()
         match = forbidden.search(content)
         assert not match, f"Forbidden internal/legacy token '{match.group(0)}' found in {fpath}"
+        if "| None" in content and "from __future__ import annotations" not in content:
+            raise AssertionError(
+                f"{fpath} uses Python 3.10+ '| None' type union without 'from __future__ import annotations' (breaks macOS system Python 3.9)"
+            )
 
-print("ok   all manifests, frontmatter, executable bits, and vendor-neutral checks valid")
+print("ok   all manifests, frontmatter, executable bits, Python 3.9 compatibility, and vendor-neutral checks valid")
 PY

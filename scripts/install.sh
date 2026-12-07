@@ -15,7 +15,8 @@ set -euo pipefail
 REPO_URL="${AG_REPO_URL:-https://github.com/jugaljoshi1735-jj/agent-guardrails.git}"
 MARKETPLACE_NAME="agent-guardrails"
 PLUGIN_ID="agent-guardrails@${MARKETPLACE_NAME}"
-CURSOR_HOOK_CMD="bash ~/.cursor/hooks/agent-guardrails/cursor-stop-check.sh"
+CURSOR_STOP_CMD="bash ~/.cursor/hooks/agent-guardrails/cursor-stop-check.sh"
+CURSOR_GUARD_CMD="bash ~/.cursor/hooks/agent-guardrails/pre-tool-guard.sh --mode cursor"
 
 # Support `curl ... | bash` by cloning/updating ~/.agent-guardrails first (never deleting non-git user directories).
 SCRIPT_PATH="${BASH_SOURCE[0]:-}"
@@ -64,7 +65,10 @@ if os.path.exists(target_file):
     existed = True
     with open(target_file, "r", encoding="utf-8") as f:
         raw = f.read().strip()
-    data = json.loads(raw) if raw else {}
+    try:
+        data = json.loads(raw) if raw else {}
+    except json.JSONDecodeError as exc:
+        raise SystemExit(f"Refusing to modify malformed JSON in {target_file}: {exc}")
 else:
     existed = False
     data = {}
@@ -74,35 +78,49 @@ if not isinstance(data, dict):
 
 before = copy.deepcopy(data)
 
-if action in ("cursor-hook-add", "cursor-hook-remove"):
-    hook_cmd = sys.argv[3]
-    marker = "hooks/agent-guardrails/cursor-stop-check.sh"
-    if not existed and action == "cursor-hook-remove":
+if action in ("cursor-hooks-add", "cursor-hooks-remove"):
+    guard_cmd = sys.argv[3]
+    stop_cmd = sys.argv[4]
+    marker = "hooks/agent-guardrails/"
+    if not existed and action == "cursor-hooks-remove":
         sys.exit(0)
-    data.setdefault("version", 1)
     hooks = data.get("hooks")
     if hooks is None:
+        if action == "cursor-hooks-remove":
+            sys.exit(0)
         hooks = {}
         data["hooks"] = hooks
+    if action == "cursor-hooks-add":
+        data.setdefault("version", 1)
     if not isinstance(hooks, dict):
         raise SystemExit(f"Refusing to modify non-object 'hooks' key in {target_file}")
-    stop_list = hooks.get("stop")
-    if stop_list is None:
-        stop_list = []
-    if not isinstance(stop_list, list):
-        raise SystemExit(f"Refusing to modify non-list 'hooks.stop' in {target_file}")
 
-    filtered = [
-        item for item in stop_list
-        if not (isinstance(item, dict) and marker in str(item.get("command", "")))
-    ]
-    if action == "cursor-hook-add":
-        hooks["stop"] = [*filtered, {"command": hook_cmd}]
-    else:
-        if filtered:
-            hooks["stop"] = filtered
+    managed_events = {
+        "beforeShellExecution": {"command": guard_cmd, "timeout": 10, "failClosed": False},
+        "beforeReadFile": {"command": guard_cmd, "timeout": 10, "failClosed": False},
+        "stop": {"command": stop_cmd},
+    }
+
+    for event_name, desired_entry in managed_events.items():
+        cur_list = hooks.get(event_name)
+        if cur_list is None:
+            if action == "cursor-hooks-remove":
+                continue
+            cur_list = []
+        if not isinstance(cur_list, list):
+            raise SystemExit(f"Refusing to modify non-list 'hooks.{event_name}' in {target_file}")
+
+        filtered = [
+            item for item in cur_list
+            if not (isinstance(item, dict) and marker in str(item.get("command", "")))
+        ]
+        if action == "cursor-hooks-add":
+            hooks[event_name] = [*filtered, desired_entry]
         else:
-            hooks.pop("stop", None)
+            if filtered:
+                hooks[event_name] = filtered
+            else:
+                hooks.pop(event_name, None)
 
 elif action == "project-settings-merge":
     tmpl_path = sys.argv[3]
@@ -118,7 +136,7 @@ elif action == "project-settings-merge":
         for k, v in tmpl.get(top_key, {}).items():
             existing.setdefault(k, v)
 
-if data != before or (not existed and action != "cursor-hook-remove"):
+if data != before or (not existed and action != "cursor-hooks-remove"):
     parent = os.path.dirname(os.path.abspath(target_file))
     os.makedirs(parent, exist_ok=True)
     if existed:
@@ -137,30 +155,40 @@ if data != before or (not existed and action != "cursor-hook-remove"):
 PY
 }
 
+install_cursor_derived_skill() {
+  local skill_slug="$1"
+  local dst_dir="${HOME}/.cursor/skills/agent-guardrails-${skill_slug}"
+  mkdir -p "$dst_dir"
+  sed "s/^name: ${skill_slug}$/name: agent-guardrails-${skill_slug}/" \
+    "${ROOT_DIR}/plugins/agent-guardrails/skills/${skill_slug}/SKILL.md" \
+    > "${dst_dir}/SKILL.md"
+}
+
 install_cursor_user() {
   mkdir -p \
     "${HOME}/.cursor/rules" \
     "${HOME}/.cursor/agents" \
     "${HOME}/.cursor/skills/agent-guardrails-verified-review" \
-    "${HOME}/.cursor/skills/agent-guardrails-lock-in-correction" \
     "${HOME}/.cursor/hooks/agent-guardrails"
 
   cp "${ROOT_DIR}/cursor/rules/agent-guardrails.mdc" "${HOME}/.cursor/rules/agent-guardrails.mdc"
   cp "${ROOT_DIR}/cursor/agents/agent-guardrails-cross-reviewer.md" "${HOME}/.cursor/agents/agent-guardrails-cross-reviewer.md"
   cp "${ROOT_DIR}/cursor/skills/agent-guardrails-verified-review/SKILL.md" "${HOME}/.cursor/skills/agent-guardrails-verified-review/SKILL.md"
 
-  sed 's/^name: lock-in-correction$/name: agent-guardrails-lock-in-correction/' \
-    "${ROOT_DIR}/plugins/agent-guardrails/skills/lock-in-correction/SKILL.md" \
-    > "${HOME}/.cursor/skills/agent-guardrails-lock-in-correction/SKILL.md"
+  for slug in "lock-in-correction" "root-cause-debug" "test-at-seam"; do
+    install_cursor_derived_skill "$slug"
+  done
 
   cp "${ROOT_DIR}/cursor/hooks/cursor-stop-check.sh" "${HOME}/.cursor/hooks/agent-guardrails/cursor-stop-check.sh"
+  cp "${ROOT_DIR}/plugins/agent-guardrails/scripts/pre-tool-guard.sh" "${HOME}/.cursor/hooks/agent-guardrails/pre-tool-guard.sh"
   cp "${ROOT_DIR}/plugins/agent-guardrails/scripts/cross-model-review.sh" "${HOME}/.cursor/hooks/agent-guardrails/cross-model-review.sh"
   chmod +x \
     "${HOME}/.cursor/hooks/agent-guardrails/cursor-stop-check.sh" \
+    "${HOME}/.cursor/hooks/agent-guardrails/pre-tool-guard.sh" \
     "${HOME}/.cursor/hooks/agent-guardrails/cross-model-review.sh"
 
-  json_merge_tool "cursor-hook-add" "${HOME}/.cursor/hooks.json" "$CURSOR_HOOK_CMD"
-  echo "✔ Cursor: installed additive rules, skills, subagent, and stop hook under ~/.cursor/ (existing configs preserved)."
+  json_merge_tool "cursor-hooks-add" "${HOME}/.cursor/hooks.json" "$CURSOR_GUARD_CMD" "$CURSOR_STOP_CMD"
+  echo "✔ Cursor: installed additive rules, 4 skills, subagent, and pre-tool/stop hooks under ~/.cursor/ (existing configs preserved)."
 }
 
 install_claude_user() {
@@ -228,8 +256,10 @@ uninstall_all() {
   rm -rf \
     "${HOME}/.cursor/skills/agent-guardrails-verified-review" \
     "${HOME}/.cursor/skills/agent-guardrails-lock-in-correction" \
+    "${HOME}/.cursor/skills/agent-guardrails-root-cause-debug" \
+    "${HOME}/.cursor/skills/agent-guardrails-test-at-seam" \
     "${HOME}/.cursor/hooks/agent-guardrails"
-  json_merge_tool "cursor-hook-remove" "${HOME}/.cursor/hooks.json" "$CURSOR_HOOK_CMD"
+  json_merge_tool "cursor-hooks-remove" "${HOME}/.cursor/hooks.json" "$CURSOR_GUARD_CMD" "$CURSOR_STOP_CMD"
 
   echo "✔ Uninstalled agent-guardrails from Claude Code and Cursor (all other user configs left intact)."
 }
