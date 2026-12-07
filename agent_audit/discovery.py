@@ -151,6 +151,7 @@ class RepoInventory:
     hook_scripts: list[str] = field(default_factory=list)
     ci_workflows: list[str] = field(default_factory=list)
     all_agent_files: list[str] = field(default_factory=list)
+    scope: str = "repo"  # "user": absolute paths of the user-wide files under the home folder
     _ignored_cache: dict[str, bool] = field(default_factory=dict, repr=False)
 
     def read_text(self, rel_path: str) -> str:
@@ -168,6 +169,47 @@ class RepoInventory:
         if rel_path not in self._ignored_cache:
             self._ignored_cache[rel_path] = git_ignores(self.repo_root, rel_path)
         return self._ignored_cache[rel_path]
+
+
+USER_HOOK_DIRS = (".claude/hooks", ".cursor/hooks")
+
+
+def discover_user_scope(home: str) -> RepoInventory:
+    """The user-wide agent files under the home folder. Repositories under it are not part of this scope."""
+    home = os.path.abspath(home)
+    inv = RepoInventory(repo_root=home, scope="user")
+
+    def existing(rel: str) -> list[str]:
+        path = os.path.join(home, rel)
+        return [path] if os.path.isfile(path) else []
+
+    def walk(rel_dir: str, suffixes: tuple[str, ...]) -> list[str]:
+        found: list[str] = []
+        for dirpath, dirnames, files in os.walk(os.path.join(home, rel_dir)):
+            dirnames.sort()
+            found.extend(os.path.join(dirpath, name) for name in sorted(files) if name.endswith(suffixes))
+        return found
+
+    if os.path.isdir(os.path.join(home, ".claude")):
+        inv.ecosystems.add("Claude Code")
+    if os.path.isdir(os.path.join(home, ".cursor")):
+        inv.ecosystems.add("Cursor")
+    inv.settings_files = existing(".claude/settings.json")
+    inv.always_on_instructions = existing(".claude/CLAUDE.md")
+    inv.scoped_rules = [*walk(".claude/rules", (".md",)), *walk(".cursor/rules", (".md", ".mdc"))]
+    inv.hook_configs = existing(".cursor/hooks.json")
+    # Claude Code keeps user-scope MCP servers in ~/.claude.json; Cursor in ~/.cursor/mcp.json.
+    inv.mcp_configs = [*existing(".cursor/mcp.json"), *existing(".claude.json")]
+    inv.hook_scripts = [p for d in USER_HOOK_DIRS for p in walk(d, (".sh", ".py", ".js"))]
+    inv.all_agent_files = [
+        *inv.settings_files,
+        *inv.always_on_instructions,
+        *inv.scoped_rules,
+        *inv.hook_configs,
+        *existing(".cursor/mcp.json"),
+        *inv.hook_scripts,
+    ]
+    return inv
 
 
 def git_ignores(repo_root: str, rel_path: str) -> bool:

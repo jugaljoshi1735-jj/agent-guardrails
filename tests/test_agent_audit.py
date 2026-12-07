@@ -454,6 +454,77 @@ class AgentAuditSuiteTests(unittest.TestCase):
             self.assertIn("`.gitignore` excludes `.cursor/rules/agent-guardrails.mdc`", steps)
             self.assertIn("git add -f", steps)
 
+    def test_user_scope_audits_home_settings_read_only_and_hides_the_home_folder(self) -> None:
+        def snapshot(root: str) -> dict[str, bytes]:
+            out = {}
+            for dirpath, _, files in os.walk(root):
+                for name in files:
+                    full = os.path.join(dirpath, name)
+                    with open(full, "rb") as f:
+                        out[full] = f.read()
+            return out
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"HOME": tmp}):
+            home = os.path.realpath(tmp)
+            os.environ["HOME"] = home
+            settings = {"permissions": {"allow": ["Bash(rm -rf build)", "Bash(pip install *)", "Bash(npm test)"], "defaultMode": "bypassPermissions"}}
+            self._write(home, ".claude/settings.json", json.dumps(settings, indent=2))
+            self._write(home, ".claude/CLAUDE.md", "# My rules\nHidden:​here\n")
+            self._write(home, ".cursor/hooks.json", json.dumps({"version": 1, "hooks": {"stop": [{"command": "my-hook.sh"}]}}))
+            self._write(home, ".cursor/mcp.json", json.dumps({"mcpServers": {"docs": {"command": "npx", "args": ["-y", "some-mcp"]}}}))
+            self._write(home, ".claude.json", json.dumps({"mcpServers": {}}))
+            # A repository under the home folder is not part of the user scope.
+            self._write(home, "code/app/.claude/settings.json", json.dumps({"permissions": {"allow": ["Bash(sudo *)"]}}))
+            before = snapshot(home)
+
+            code, out, _ = self._run_cli(["--user"])
+            self.assertEqual(code, 0)
+            self.assertEqual(snapshot(home), before, "--user only reads")
+            self.assertNotIn(home, out)
+            self.assertIn("your user settings", out.splitlines()[0])
+            for rule in ("SEC-011", "SEC-003", "SEC-002", "SEC-009", "SEC-014"):
+                self.assertIn(f"`{rule}`", out, rule)
+            self.assertIn("**Files read:** `5`", out, "every file read is counted, ~/.claude.json included")
+            for repo_only in ("SEC-007", "SEC-013", "ENG-", "TOK-", "CFG-"):
+                self.assertNotIn(repo_only, out, repo_only)
+            self.assertNotIn("sudo", out, "repositories under the home folder are not scanned")
+            self.assertIn("`~/.claude/settings.json`", out)
+            self.assertIn("every repository you open", out)
+            self.assertNotIn("Committed settings", out)
+            self.assertNotIn("Safe Auto-Fix", out, "the user scope is read-only, so it offers no --fix")
+            sec014 = next(ln for ln in out.splitlines() if "`SEC-014`" in ln)
+            self.assertIn("Claude Code and Cursor", sec014)
+
+            code, out_json, _ = self._run_cli(["--user", "--format", "json"])
+            payload = json.loads(out_json)
+            self.assertEqual(payload["repo_root"], "~")
+            self.assertTrue(all(f["file_path"].startswith("~/") for f in payload["findings"]), payload["findings"])
+            self.assertNotIn(home, out_json)
+
+            for refused in (["--user", "--fix"], ["--user", "--fix", "--apply"], [home, "--user"]):
+                code, _, err = self._run_cli(refused)
+                self.assertEqual(code, 2, refused)
+                self.assertIn("--user", err)
+            self.assertEqual(snapshot(home), before)
+
+            settings["permissions"]["deny"] = ["Read(**/.env)"]
+            self._write(home, ".claude/settings.json", json.dumps(settings, indent=2))
+            self._write(home, ".cursor/hooks.json", json.dumps({"version": 1, "hooks": {"beforeReadFile": [{"command": "guard.sh"}]}}))
+            self.assertNotIn("SEC-014", self._run_cli(["--user"])[1])
+            self._write(home, ".claude/settings.json", json.dumps({"enabledPlugins": {"agent-guardrails@agent-guardrails": True}}))
+            self.assertNotIn("SEC-014", self._run_cli(["--user"])[1], "the plugin's hook keeps .env out of reach")
+
+            self._write(home, ".cursor/hooks.json", json.dumps({"version": 1, "hooks": {"beforeReadFile": []}}))
+            out = self._run_cli(["--user"])[1]
+            block = out.split("`SEC-014`", 1)[1].split("###", 1)[0]
+            self.assertIn("for Cursor", block)
+            self.assertNotIn("Read(**/.env)", block, "a deny rule in Claude Code's settings does nothing for Cursor")
+
+            self._write(home, ".claude/settings.json", "[1")
+            out = self._run_cli(["--user"])[1]
+            self.assertIn("`CFG-001`", out, "a settings file that does not parse is reported as such")
+            self.assertNotIn("guard for Claude Code", out, "not as a missing guard")
+
     def test_prune_fix_leaves_unparseable_settings_untouched(self) -> None:
         from agent_audit.autofix import apply_fixes, describe_fix
         from agent_audit.models import FixAction
@@ -477,6 +548,7 @@ class AgentAuditSuiteTests(unittest.TestCase):
             sec007 = [f for f in run_audit(tmp).findings if f.rule_id == "SEC-007"]
             self.assertEqual(len(sec007), 1, "Claude Code ignores .claudeignore, so it is not protection")
             self.assertIn(".claudeignore", sec007[0].why)
+            self.assertIn("agent-audit --user", sec007[0].why, "points to the check for user-wide guards")
             self.assertIsNone(sec007[0].fix, "a Claude-only repo gets no ignore-file fix: Claude Code would not read it")
 
             self._write(tmp, ".claude/settings.json", json.dumps({"permissions": {"deny": ["Read(**/.env)"]}}))

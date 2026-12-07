@@ -224,7 +224,62 @@ def change_detail(old, new, backup):
     if len(diff) > MAX_DIFF_LINES:
         extra = len(diff) - MAX_DIFF_LINES
         diff = diff[:MAX_DIFF_LINES] + [f" ... {extra} more lines" + (" (see backup)" if backup else "")]
-    return ["      " + ln for ln in lines + diff]
+    home = os.path.expanduser("~")
+    shown = [ln.replace(home + "/", "~/") if home not in ("", "/") else ln for ln in lines + diff]
+    return ["      " + ln for ln in shown]
+
+
+def hidden_changes(old, new, path=()):
+    """Key paths whose value changed although the masked diff shows the same `***` on both sides."""
+    if isinstance(old, dict) and isinstance(new, dict):
+        return [p for k in sorted(set(old) & set(new), key=str) for p in hidden_changes(old[k], new[k], path + (k,))]
+    if old != new and json.dumps(mask(old, path)) == json.dumps(mask(new, path)):
+        return [".".join(str(p) for p in path)]
+    return []
+
+
+def load_json(path):
+    with open(path, "r", encoding="utf-8") as f:
+        raw = f.read().strip()
+    return json.loads(raw) if raw else {}
+
+
+if action == "describe-change":
+    before_path, plugin_id, marketplace, repo_url, root_dir = sys.argv[3:8]
+    our_deny_rules = set()
+    our_hook_entries = []
+    our_settings_values = {("enabledPlugins", plugin_id): True}
+    try:
+        new = load_json(target_file) if os.path.exists(target_file) else {}
+        old = load_json(before_path) if before_path else None
+    except (OSError, json.JSONDecodeError):
+        print("UPDATED" if before_path else "ADDED")
+        if before_path:
+            print(f"      backup: {tilde(before_path)}")
+        print("      not valid JSON before or after; compare it with the backup")
+        raise SystemExit(0)
+    marketplaces = new.get("extraKnownMarketplaces") if isinstance(new, dict) else None
+    entry = marketplaces.get(marketplace) if isinstance(marketplaces, dict) else None
+    # Shown only when it is exactly the source the plugin command registers; anything else the user added stays masked.
+    if isinstance(entry, dict) and isinstance(entry.get("autoUpdate", False), bool):
+        source = {k: v for k, v in entry.items() if k != "autoUpdate"}
+        if source in ({"source": {"source": "git", "url": repo_url}}, {"source": {"source": "directory", "path": root_dir}}):
+            our_settings_values[("extraKnownMarketplaces", marketplace)] = entry
+    print("ADDED" if old is None else "UPDATED")
+    if old is None:
+        raise SystemExit(0)
+    # The CLI may reorder keys; sorting both sides keeps the diff to real changes.
+    def by_key(node):
+        return json.loads(json.dumps(node, sort_keys=True))
+    lines = change_detail(by_key(old), by_key(new), before_path)
+    hidden = hidden_changes(old, new)
+    if hidden:
+        lines.append("      changed, values hidden: " + ", ".join(hidden))
+    if old == new:
+        lines.append("      reformatted only; no setting changed")
+    for line in lines:
+        print(line)
+    raise SystemExit(0)
 
 
 if os.path.exists(target_file):
@@ -357,7 +412,7 @@ if data != before or (not existed and action != "cursor-hooks-remove"):
         raise
     if action == "cursor-hooks-remove":
         print("REMOVED")
-    elif not existed or not had_ours:
+    elif not existed:
         print("ADDED")
     else:
         print("UPDATED")
@@ -453,6 +508,40 @@ install_claude_plugin() {
   if [ "$before_ver" = "$PLUGIN_VERSION" ] && [ "$before_en" = "1" ]; then
     return 0
   fi
+
+  # The CLI rewrites ~/.claude/settings.json itself (and can normalise values it does not own),
+  # so the file is copied first and any change is reported with a backup like the installer's own edits.
+  local settings="${HOME}/.claude/settings.json" snap="" rc=0
+  if [ -f "$settings" ]; then
+    snap="$(mktemp)"
+    cp -p "$settings" "$snap"
+  fi
+  run_claude_plugin_commands "$claude_bin" "$before_state" || rc=$?
+  report_user_settings_change "$settings" "$snap"
+  return "$rc"
+}
+
+report_user_settings_change() {
+  local settings="$1" snap="$2" backup=""
+  if [ -z "$snap" ]; then
+    [ -f "$settings" ] || return 0
+    run_json_merge describe-change "$settings" "" "$PLUGIN_ID" "$MARKETPLACE_NAME" "$REPO_URL" "$ROOT_DIR"
+    record_add "Claude Code user settings (~/.claude/settings.json, written by Claude Code's plugin command)"
+    return 0
+  fi
+  if cmp -s "$snap" "$settings"; then
+    rm -f "$snap"
+    return 0
+  fi
+  backup="${settings}.bak.$(date +%Y%m%d%H%M%S)"
+  mv "$snap" "$backup"
+  run_json_merge describe-change "$settings" "$backup" "$PLUGIN_ID" "$MARKETPLACE_NAME" "$REPO_URL" "$ROOT_DIR"
+  record_update "Claude Code user settings (~/.claude/settings.json, rewritten by Claude Code's plugin command)" "$MERGE_DETAIL"
+}
+
+run_claude_plugin_commands() {
+  local claude_bin="$1" before_state="$2"
+  local before_ver="${before_state%%|*}"
 
   local src="$REPO_URL"
   if [ "${AG_LOCAL_MARKETPLACE:-0}" = "1" ]; then
@@ -626,7 +715,7 @@ print_change_report() {
       echo "Nothing changed (${scope_label}). Couldn't check for updates (git pull failed); using the local copy, v${PLUGIN_VERSION}."
       return 0
     fi
-    echo "✔ Nothing changed — agent-guardrails (v${PLUGIN_VERSION}) is already up to date (${scope_label}; existing configs untouched)."
+    echo "✔ Nothing changed — agent-guardrails (v${PLUGIN_VERSION}) is already up to date (${scope_label})."
     return 0
   fi
 
@@ -638,10 +727,10 @@ print_change_report() {
   done
   echo ""
   if [ "$VERSION_MISMATCH" = "1" ]; then
-    echo "⚠ agent-guardrails synced (${#ADDED[@]} added, ${#UPDATED[@]} updated; existing configs untouched), but Claude Code is not on v${PLUGIN_VERSION} yet — see the version warning above."
+    echo "⚠ agent-guardrails synced (${#ADDED[@]} added, ${#UPDATED[@]} updated; your own settings and hooks kept), but Claude Code is not on v${PLUGIN_VERSION} yet — see the version warning above."
     return 0
   fi
-  echo "✔ agent-guardrails (v${PLUGIN_VERSION}) synced (${#ADDED[@]} added, ${#UPDATED[@]} updated; existing configs untouched)."
+  echo "✔ agent-guardrails (v${PLUGIN_VERSION}) synced (${#ADDED[@]} added, ${#UPDATED[@]} updated; your own settings and hooks kept)."
   if [ "${AG_UPDATE_CHECK_FAILED:-0}" = "1" ]; then
     echo "Couldn't check for updates (git pull failed); this is the local copy, v${PLUGIN_VERSION}."
   fi

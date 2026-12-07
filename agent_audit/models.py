@@ -112,3 +112,4 @@ class AuditResult:
     grade: str
     external_tools_run: list[str] = field(default_factory=list)
     external_tools_failed: list[tuple[str, str]] = field(default_factory=list)
+    scope: str = "repo"  # "repo" | "user"

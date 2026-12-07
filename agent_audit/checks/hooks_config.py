@@ -13,10 +13,9 @@ EXIT_1_RE = re.compile(r"\bexit\s+1\b")
 EXIT_2_OR_DECISION_RE = re.compile(r"(\bexit\s+2\b|sys\.exit\(2\)|permissionDecision|\"decision\"\s*:|\"permission\"\s*:)")
 
 
-def check_hooks_and_config(inv: RepoInventory) -> list[Finding]:
+def check_json_syntax(inv: RepoInventory) -> tuple[list[Finding], dict[str, dict[str, Any]]]:
+    """CFG-001 / CFG-011 for every hook, settings, and MCP config file; returns the files that parsed to objects."""
     findings: list[Finding] = []
-
-    # 1. Validate JSON syntax across all hook, settings, and MCP config files
     parsed_json: dict[str, dict[str, Any]] = {}
     for jrel in dict.fromkeys([*inv.hook_configs, *inv.settings_files, *inv.mcp_configs]):
         txt = inv.read_text(jrel)
@@ -52,6 +51,11 @@ def check_hooks_and_config(inv: RepoInventory) -> list[Finding]:
                     remediation=f"Fix the JSON syntax error at `{jrel}:{exc.lineno}`.",
                 )
             )
+    return findings, parsed_json
+
+
+def check_hooks_and_config(inv: RepoInventory) -> list[Finding]:
+    findings, parsed_json = check_json_syntax(inv)
 
     # 2. Inspect hook registrations (existence, timeouts, duplicates, event contracts)
     referenced_stop_scripts: set[str] = set()

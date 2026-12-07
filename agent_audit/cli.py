@@ -5,8 +5,8 @@ import os
 import sys
 from agent_audit import __version__
 from agent_audit.autofix import apply_fixes, collect_unique_fixes, format_dry_run_plan
-from agent_audit.checks import run_audit
-from agent_audit.models import Severity
+from agent_audit.checks import run_audit, run_user_audit
+from agent_audit.models import AuditResult, Severity
 from agent_audit.report import external_scanner_summary, render_json, render_markdown, render_sarif
 
 
@@ -18,8 +18,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "repo",
         nargs="?",
-        default=".",
+        default=None,
         help="Path to target repository root (default: current directory)",
+    )
+    parser.add_argument(
+        "--user",
+        action="store_true",
+        help="Audit your user-wide agent settings (~/.claude, ~/.cursor) instead of a repository; read-only",
     )
     parser.add_argument(
         "--format",
@@ -76,7 +81,17 @@ def main(argv: list[str] | None = None) -> int:
         sys.stderr.write("Error: --apply requires --fix (e.g., `agent-audit --fix` to preview, then `agent-audit --fix --apply`).\n")
         return 2
 
-    repo_root = os.path.abspath(args.repo)
+    if args.user:
+        if args.repo is not None:
+            sys.stderr.write("Error: --user audits your home folder's agent settings; leave out the repository path.\n")
+            return 2
+        if args.fix:
+            sys.stderr.write("Error: --user is read-only; edit the files it names yourself.\n")
+            return 2
+        result = run_user_audit(os.path.expanduser("~"))
+        return _emit(args, result)
+
+    repo_root = os.path.abspath(args.repo or ".")
     if not os.path.isdir(repo_root):
         sys.stderr.write(f"Error: repository directory not found: {args.repo}\n")
         return 2
@@ -100,6 +115,11 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 sys.stderr.write("No safe mechanical auto-fixes needed.\n\n")
 
+    return _emit(args, result)
+
+
+def _emit(args: argparse.Namespace, result: AuditResult) -> int:
+    """Write the report and return the exit code the gates (--fail-on, --min-score) call for."""
     if args.format == "json":
         rendered = render_json(result)
     elif args.format == "sarif":

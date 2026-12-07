@@ -59,7 +59,7 @@ Before building custom checks, mature engineering teams leverage proven open-sou
 ### B. Security, Least Privilege & Supply Chain
 
 7. **Enforce secret and credential boundaries via hard harness rules (`permissions.deny`, `.cursorignore`, `PreToolUse`), never via Markdown requests, and commit them.**
-   Claude Code ignores `.claudeignore`; use `Read(**/.env)` deny rules. Rules in a gitignored or `*.local.json` file protect only your machine, not teammates or CI (`SEC-013`).
+   Claude Code ignores `.claudeignore`; use `Read(**/.env)` deny rules. Rules in a gitignored or `*.local.json` file protect only your machine, not teammates or CI (`SEC-013`). Run `agent-audit --user` to check that a user-wide guard (the plugin's hook, a `Read` deny rule in `~/.claude/settings.json`, or a Cursor `beforeReadFile` hook) covers every repository (`SEC-014`).
    *Why:* Directly mitigates **OWASP LLM02 (Sensitive Information Disclosure)** by blocking `.env`, `*.pem`, `*.key`, `~/.ssh/*`, and `~/.aws/*` outside the LLM.
    *References:* [OWASP Top 10 for LLM Applications 2025](https://genai.owasp.org/llm-top-10/); [Claude Code Settings & Permissions](https://code.claude.com/docs/en/settings); [Claude Code permissions](https://code.claude.com/docs/en/permissions).
 8. **Never enable wildcard shell execution (`Bash(*)`, `dangerouslySkipPermissions`) in committed repository configs.**

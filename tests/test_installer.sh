@@ -423,6 +423,13 @@ import json, os, sys
 p, en = sys.argv[1], sys.argv[2] == "True"
 d = json.load(open(p)) if os.path.isfile(p) else {}
 d.setdefault("enabledPlugins", {})["agent-guardrails@agent-guardrails"] = en
+# The real CLI rewrites the whole file and can normalise other values, such as a model alias.
+if os.environ.get("MOCK_CLAUDE_MODEL_REWRITE") == "1" and d.get("model") == "opus":
+    d["model"] = "opus[1m]"
+    mp = d.get("extraKnownMarketplaces", {}).get("agent-guardrails")
+    if isinstance(mp, dict):
+        mp["autoUpdate"] = True
+    d = dict(reversed(list(d.items())))
 json.dump(d, open(p, "w"))
 PY
 }
@@ -493,6 +500,38 @@ grep -q "^plugin enable agent-guardrails@agent-guardrails --scope user$" "${SCOP
 grep -q "USER SYMLINKED RULES TARGET" "$EXT_RULES" \
   || { echo "FAIL clear_duplicate_user_rules truncated symlink target!"; rm -rf "$SCOPE_HOME" "$EXT_RULES" "$MOCK_BIN"; exit 1; }
 rm -rf "$SCOPE_HOME" "$EXT_RULES"
+
+# 3f. A user settings file the plugin command rewrites is backed up and reported; no deny rules are added at user scope
+USER_HOME=$(mktemp -d)
+mkdir -p "${USER_HOME}/.claude" "${USER_HOME}/.cursor"
+printf '{\n  "model": "opus",\n  "permissions": {"allow": ["Bash(npm test)"]},\n  "env": {"MY_TOKEN": "USERSECRET42"},\n  "extraKnownMarketplaces": {"agent-guardrails": {"source": {"source": "git", "url": "https://x.invalid/agent-guardrails.git"}, "token": "MPSECRET7"}}\n}\n' > "${USER_HOME}/.claude/settings.json"
+cp "${USER_HOME}/.claude/settings.json" "${USER_HOME}/settings.orig"
+echo '{"version": 1, "hooks": {"stop": [{"command": "my-own-hook.sh"}]}}' > "${USER_HOME}/.cursor/hooks.json"
+user_out=$(HOME="$USER_HOME" PATH="${MOCK_BIN}:/usr/bin:/bin" MOCK_CLAUDE_FAIL=0 MOCK_CLAUDE_VER="$CUR_VER" MOCK_CLAUDE_MODEL_REWRITE=1 bash "$INSTALLER" 2>&1)
+user_rerun=$(HOME="$USER_HOME" PATH="${MOCK_BIN}:/usr/bin:/bin" MOCK_CLAUDE_FAIL=0 MOCK_CLAUDE_VER="$CUR_VER" MOCK_CLAUDE_MODEL_REWRITE=1 bash "$INSTALLER" 2>&1)
+settings_baks=$( (ls "${USER_HOME}/.claude/"settings.json.bak.* 2>/dev/null || true) | wc -l | tr -d ' ')
+first_bak=$( (ls "${USER_HOME}/.claude/"settings.json.bak.* 2>/dev/null || true) | head -1)
+python3 - "${USER_HOME}/.claude/settings.json" <<'PY2' || { rm -rf "$USER_HOME" "$MOCK_BIN"; exit 1; }
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert "deny" not in d.get("permissions", {}), f"the user install must never add deny rules: {d}"
+assert d["permissions"]["allow"] == ["Bash(npm test)"] and d["env"] == {"MY_TOKEN": "USERSECRET42"}, d
+PY2
+cmp -s "$first_bak" "${USER_HOME}/settings.orig" || { echo "FAIL the settings backup must hold the file as it was before the plugin command"; rm -rf "$USER_HOME" "$MOCK_BIN"; exit 1; }
+rm -rf "$USER_HOME"
+[[ "$user_out" == *"~ Updated: Claude Code user settings (~/.claude/settings.json, rewritten by Claude Code's plugin command)"* ]] || { echo "FAIL the plugin command's change to settings.json must be reported: $user_out"; rm -rf "$MOCK_BIN"; exit 1; }
+[[ "$user_out" == *"backup: ~/.claude/settings.json.bak."* ]] || { echo "FAIL expected the settings.json backup path: $user_out"; rm -rf "$MOCK_BIN"; exit 1; }
+[[ "$user_out" == *'+ '*'"agent-guardrails@agent-guardrails": true'* ]] || { echo "FAIL expected the plugin entry as a + line: $user_out"; rm -rf "$MOCK_BIN"; exit 1; }
+[[ "$user_out" != *'-  "env"'* && "$user_out" != *'-  "model"'* ]] || { echo "FAIL keys the CLI only reordered must not show as removed: $user_out"; rm -rf "$MOCK_BIN"; exit 1; }
+[[ "$user_out" == *"changed, values hidden: model"* ]] || { echo "FAIL a masked value that changed must still be named: $user_out"; rm -rf "$MOCK_BIN"; exit 1; }
+[[ "$user_out$user_rerun" != *"MPSECRET7"* ]] || { echo "FAIL a marketplace entry that is not exactly ours must stay masked: $user_out"; rm -rf "$MOCK_BIN"; exit 1; }
+[[ "$user_out$user_rerun" != *"USERSECRET42"* ]] || { echo "FAIL printed the user's own value: $user_out"; rm -rf "$MOCK_BIN"; exit 1; }
+[[ "$user_out" == *"~ Updated: Cursor hooks registration (~/.cursor/hooks.json)"* ]] || { echo "FAIL a hooks.json that already existed was updated, not added: $user_out"; rm -rf "$MOCK_BIN"; exit 1; }
+[[ "$user_out$user_rerun" != *"configs untouched"* ]] || { echo "FAIL 'existing configs untouched' is not true when files were merged: $user_out"; rm -rf "$MOCK_BIN"; exit 1; }
+[[ "$user_out" == *"your own settings and hooks kept"* ]] || { echo "FAIL expected the accurate summary: $user_out"; rm -rf "$MOCK_BIN"; exit 1; }
+[ "$settings_baks" = "1" ] || { echo "FAIL a re-run with nothing to do must not back up settings.json again ($settings_baks backups)"; rm -rf "$MOCK_BIN"; exit 1; }
+[[ "$user_rerun" == *"Nothing changed"* ]] || { echo "FAIL expected Nothing changed on the re-run: $user_rerun"; rm -rf "$MOCK_BIN"; exit 1; }
+echo "ok   user install backs up and reports the plugin command's settings.json change, adds no deny rules, says Updated for merged files"
 rm -rf "$MOCK_BIN"
 
 NON_GIT_DIR=$(mktemp -d)

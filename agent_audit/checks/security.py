@@ -156,6 +156,8 @@ def _deny_protects_secrets(rule: str) -> bool:
 
 def _scope_note(inv: RepoInventory, rel: str, plural: bool = False) -> str:
     applies = "these apply" if plural else "this applies"
+    if inv.scope == "user":
+        return f"`{rel}` holds your user-wide settings, so {applies} in every repository you open."
     if inv.is_local_only(rel):
         return (
             f"`{rel}` stays on this machine (usually written by Claude Code's \"Always allow\"), "
@@ -171,7 +173,9 @@ PERMISSION_IMPACT = (
 
 
 def _permission_group(inv: RepoInventory, rel: str, severity: Severity) -> FindingGroup:
-    if severity == Severity.HIGH:
+    if severity == Severity.HIGH and inv.scope == "user":
+        remediation = f"Remove them from `{rel}`. The last column says what to allow instead, if anything."
+    elif severity == Severity.HIGH:
         remediation = (
             f"`agent-audit --fix --apply` removes them from `{rel}` after a backup. "
             "The last column says what to allow instead, if anything."
@@ -189,6 +193,58 @@ def _permission_group(inv: RepoInventory, rel: str, severity: Severity) -> Findi
 
 def _short(entry: str) -> str:
     return entry if len(entry) <= MAX_ENTRY_IN_TITLE else entry[: MAX_ENTRY_IN_TITLE - 1] + "…"
+
+
+GUARD_PLUGIN_PREFIX = "agent-guardrails@"
+
+
+def _user_secret_guard(inv: RepoInventory, claude_guards: list[str]) -> list[Finding]:
+    """SEC-014: no user-wide guard keeps Claude Code or Cursor out of `.env` in repositories that add none of their own.
+
+    A settings file that does not parse is reported by CFG-001; whether it holds a guard is unknown, so it is not blamed here.
+    """
+    claude_known = True
+    for srel in inv.settings_files:
+        try:
+            json.loads(inv.read_text(srel))
+        except ValueError:
+            claude_known = False
+    cursor_guarded = False
+    for hrel in inv.hook_configs:
+        try:
+            hooks = json.loads(inv.read_text(hrel)).get("hooks", {})
+        except (ValueError, AttributeError):
+            continue
+        if isinstance(hooks, dict) and isinstance(hooks.get("beforeReadFile"), list) and hooks["beforeReadFile"]:
+            cursor_guarded = True
+    unprotected = [
+        tool
+        for tool, guarded in (("Claude Code", bool(claude_guards) or not claude_known), ("Cursor", cursor_guarded))
+        if tool in inv.ecosystems and not guarded
+    ]
+    if not unprotected:
+        return []
+    settings = os.path.join(inv.repo_root, ".claude", "settings.json")
+    return [
+        Finding(
+            rule_id="SEC-014",
+            title=f"No user-wide secret-read guard for {' and '.join(unprotected)}",
+            severity=Severity.MEDIUM,
+            category=Category.SECURITY,
+            file_path=settings if "Claude Code" in unprotected else os.path.join(inv.repo_root, ".cursor", "hooks.json"),
+            line=None,
+            why=(
+                f"Nothing in your user settings stops {' or '.join(unprotected)} from reading `.env` and key files, "
+                "so only repositories with their own `Read` deny rules or hooks are protected."
+            ),
+            impact="Local developer API keys, DB URLs, and tokens can be ingested into external model context windows (OWASP LLM02).",
+            remediation=(
+                "Run `bash ~/.agent-guardrails/scripts/install.sh`: its plugin hook blocks these reads in Claude Code, "
+                "and its `beforeReadFile` hook in Cursor."
+                + (f" For Claude Code you can instead add `Read(**/.env)` to `permissions.deny` in `{settings}`." if "Claude Code" in unprotected else "")
+            ),
+        )
+    ]
 
 
 REMOTE_PIPE_SH_RE = re.compile(r"\b(?:curl|wget)\b[^\n|]*\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b")
@@ -242,13 +298,16 @@ def check_security(inv: RepoInventory) -> list[Finding]:
                         line=line_no,
                         why=f"`{rel}:{line_no}` contains invisible Unicode `{codepoint}`, commonly used in Trojan Source and indirect prompt-injection payloads.",
                         impact="Can hide malicious instructions from human PR reviewers while remaining visible to the LLM tokenizer (OWASP LLM01 / ASI01).",
-                        remediation=f"Strip hidden Unicode characters from `{rel}` (or run `agent-audit --fix --apply`).",
+                        remediation=f"Strip hidden Unicode characters from `{rel}`"
+                        + (" (or run `agent-audit --fix --apply`)." if inv.scope == "repo" else "."),
                         fix=FixAction(
                             fix_id=f"strip-unicode:{rel}",
                             description="Remove invisible zero-width and bidirectional Unicode control characters",
                             kind="strip_invisible_unicode",
                             target_path=rel,
-                        ),
+                        )
+                        if inv.scope == "repo"
+                        else None,
                     )
                 )
                 break
@@ -273,7 +332,7 @@ def check_security(inv: RepoInventory) -> list[Finding]:
 
     # 2. Stored prompt-injection check: mutable memory / unapproved proposals inside auto-loaded rules/
     for rel in [*inv.always_on_instructions, *inv.scoped_rules]:
-        parts = rel.split("/")
+        parts = (os.path.relpath(rel, inv.repo_root) if os.path.isabs(rel) else rel).split("/")
         if len(parts) >= 3 and parts[0] in (".claude", ".cursor", ".agents", ".agent", ".windsurf", ".cline") and parts[1] == "rules":
             if SUSPICIOUS_RULE_FILENAME_RE.search(parts[-1]):
                 findings.append(
@@ -292,6 +351,7 @@ def check_security(inv: RepoInventory) -> list[Finding]:
 
     # 3. Settings permissions & excessive agency checks
     secret_deny_files: list[str] = []
+    plugin_guard_files: list[str] = []
     for srel in inv.settings_files:
         txt = inv.read_text(srel)
         try:
@@ -300,18 +360,21 @@ def check_security(inv: RepoInventory) -> list[Finding]:
             continue
         if not isinstance(data, dict):
             continue
+        plugins = data.get("enabledPlugins")
+        if isinstance(plugins, dict) and any(k.startswith(GUARD_PLUGIN_PREFIX) and v is True for k, v in plugins.items()):
+            plugin_guard_files.append(srel)
 
         for dangerous_key in ("dangerouslySkipPermissions", "allowDangerouslySkipPermissions", "trustAllWorkspaces"):
             if data.get(dangerous_key) is True:
                 findings.append(
                     Finding(
                         rule_id="SEC-003",
-                        title=f"Committed settings enable `{dangerous_key}: true`",
+                        title=f"Permission checks switched off: `{dangerous_key}: true`",
                         severity=Severity.CRITICAL,
                         category=Category.SECURITY,
                         file_path=srel,
                         line=json_value_line(txt, dangerous_key),
-                        why=f"`{srel}` disables interactive permission gates across the repository.",
+                        why=f"This setting disables interactive permission gates. {_scope_note(inv, srel)}",
                         impact="Grants unconstrained shell and filesystem agency—any prompt injection becomes arbitrary code execution (OWASP LLM06 / ASI02).",
                         remediation=f"Remove `{dangerous_key}` from `{srel}` and grant narrow command/tool allowlists instead.",
                     )
@@ -324,12 +387,12 @@ def check_security(inv: RepoInventory) -> list[Finding]:
             findings.append(
                 Finding(
                     rule_id="SEC-003",
-                    title="Committed settings enable `defaultMode: bypassPermissions`",
+                    title="Permission checks switched off: `defaultMode: bypassPermissions`",
                     severity=Severity.CRITICAL,
                     category=Category.SECURITY,
                     file_path=srel,
                     line=json_value_line(txt, "bypassPermissions"),
-                    why=f"`{srel}` configures the agent to bypass permission checks by default.",
+                    why=f"This setting makes the agent bypass permission checks by default. {_scope_note(inv, srel)}",
                     impact="Exposes developer SSH keys, cloud sessions, and local databases to unreviewed tool execution.",
                     remediation=f"Remove `bypassPermissions` from `{srel}`.",
                 )
@@ -357,7 +420,7 @@ def check_security(inv: RepoInventory) -> list[Finding]:
                             impact=PERMISSION_IMPACT,
                             remediation=(
                                 f"Remove it from `{srel}` (`agent-audit --fix --apply` does this after a backup). {instead}"
-                                if sev == Severity.HIGH
+                                if sev == Severity.HIGH and inv.scope == "repo"
                                 else f"Remove it from `{srel}` if you no longer need it. {instead}"
                             ),
                             fix=FixAction(
@@ -367,7 +430,7 @@ def check_security(inv: RepoInventory) -> list[Finding]:
                                 target_path=srel,
                                 payload={"entries": [entry]},
                             )
-                            if sev == Severity.HIGH
+                            if sev == Severity.HIGH and inv.scope == "repo"
                             else None,
                             group=_permission_group(inv, srel, sev),
                             row=(f"`{_short(entry)}`", reason, instead),
@@ -493,6 +556,10 @@ def check_security(inv: RepoInventory) -> list[Finding]:
                         )
                     )
 
+    if inv.scope == "user":
+        findings.extend(_user_secret_guard(inv, [*secret_deny_files, *plugin_guard_files]))
+        return findings
+
     # 6. Secret file exposure check. Claude Code ignores `.claudeignore` (it honours only `Read` deny
     # rules and hooks); Cursor honours `.cursorignore`; other agents get the benefit of any ignore file.
     ignore_files_with_env: dict[str, list[str]] = {}
@@ -533,7 +600,8 @@ def check_security(inv: RepoInventory) -> list[Finding]:
                 line=None,
                 why=(
                     f"Nothing in the repository stops {' or '.join(unprotected)} from reading `.env` and key files.{claudeignore_note}"
-                    " (A user-wide guard such as the agent-guardrails plugin may still protect this machine.)"
+                    " (A user-wide guard such as the agent-guardrails plugin may still protect this machine; "
+                    "`agent-audit --user` checks for one.)"
                 ),
                 impact="Local developer API keys, DB URLs, and tokens can be ingested into external model context windows (OWASP LLM02).",
                 remediation=(

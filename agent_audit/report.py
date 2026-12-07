@@ -11,6 +11,8 @@ from agent_audit.models import AuditResult, Category, Finding, Severity
 
 
 def render_markdown(result: AuditResult) -> str:
+    if result.scope == "user":
+        return _render_user_markdown(result)
     repo_name = os.path.basename(os.path.abspath(result.repo_root)) or result.repo_root
     crit = sum(1 for f in result.findings if f.severity == Severity.CRITICAL)
     high = sum(1 for f in result.findings if f.severity == Severity.HIGH)
@@ -79,12 +81,44 @@ def render_markdown(result: AuditResult) -> str:
     if not result.findings:
         lines.append("No issues detected across security, token efficiency, hooks, or engineering discipline.")
     else:
-        ordered = sorted(result.findings, key=lambda f: (-f.severity.rank, f.category.value, f.file_path, f.line or 0))
-        for idx, block in enumerate(_blocks(ordered), start=1):
-            lines.extend(hide_home(ln) for ln in _render_block(idx, block))
-        lines.extend(render_next_steps(result))
+        lines.extend(_render_findings(result))
+        lines.extend(render_next_steps(result, section=4))
 
     return "\n".join(lines).rstrip() + "\n"
+
+
+def _render_user_markdown(result: AuditResult) -> str:
+    counts = " · ".join(
+        f"`{sum(1 for f in result.findings if f.severity == sev)}` {sev.label.title()}"
+        for sev in (Severity.CRITICAL, Severity.HIGH, Severity.MEDIUM, Severity.LOW)
+    )
+    tools = ", ".join(result.ecosystems_detected) if result.ecosystems_detected else "None detected"
+    lines = [
+        "# Agent settings audit — your user settings (`~`)",
+        "",
+        "- **Scope:** user-wide files under `~/.claude` and `~/.cursor` (plus `~/.claude.json` for MCP servers); "
+        "repositories are not read. Nothing is changed.",
+        f"- **Agent tools found:** {tools}",
+        f"- **Files read:** `{result.discovered_files_count}`",
+        f"- **Findings:** {counts}",
+        "",
+        "## 1. Diagnostic Findings",
+        "",
+    ]
+    if not result.findings:
+        lines.append("No issues detected in your user-wide agent settings.")
+    else:
+        lines.extend(_render_findings(result))
+        lines.extend(render_next_steps(result, section=2))
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def _render_findings(result: AuditResult) -> list[str]:
+    ordered = sorted(result.findings, key=lambda f: (-f.severity.rank, f.category.value, f.file_path, f.line or 0))
+    lines: list[str] = []
+    for idx, block in enumerate(_blocks(ordered), start=1):
+        lines.extend(hide_home(ln) for ln in _render_block(idx, block))
+    return lines
 
 
 def _blocks(ordered: list[Finding]) -> list[list[Finding]]:
@@ -147,6 +181,7 @@ def hide_home(text: str) -> str:
 # Findings that `install.sh --project` resolves: it adds the pre-stop check, the plugin with its review
 # skills, and deny rules for `.env` and destructive git commands.
 INSTALLER_RESOLVES = ("ENG-002", "ENG-003", "ENG-004", "SEC-007")
+USER_INSTALLER_RESOLVES = ("SEC-014",)
 INSTALLER_SHARED_FILES = (".claude/settings.json", ".cursor/rules/agent-guardrails.mdc")
 
 
@@ -173,7 +208,9 @@ def _cursorignore_protects_env(repo_root: str) -> bool:
         return False
 
 
-def render_next_steps(result: AuditResult) -> list[str]:
+def render_next_steps(result: AuditResult, section: int) -> list[str]:
+    if result.scope == "user":
+        return _render_user_next_steps(result, section)
     repo = _repo_arg(result.repo_root)
     fixable = [f for f in result.findings if f.fix is not None]
     by_installer = [f for f in result.findings if f.rule_id in INSTALLER_RESOLVES and f.fix is None]
@@ -213,9 +250,30 @@ def render_next_steps(result: AuditResult) -> list[str]:
     if manual:
         listed = ", ".join(f"{rid} ×{n}" if n > 1 else rid for rid, n in sorted(manual.items()))
         steps.append(f"Review by hand: {listed}.")
+    return _numbered_steps(steps, section)
+
+
+def _numbered_steps(steps: list[str], section: int) -> list[str]:
     if not steps:
         return []
-    return ["## 4. Next steps", "", *[f"{i}. {step}" for i, step in enumerate(steps, start=1)], ""]
+    return [f"## {section}. Next steps", "", *[f"{i}. {step}" for i, step in enumerate(steps, start=1)], ""]
+
+
+def _render_user_next_steps(result: AuditResult, section: int) -> list[str]:
+    steps: list[str] = []
+    if any(f.rule_id in USER_INSTALLER_RESOLVES for f in result.findings):
+        steps.append(
+            "`bash ~/.agent-guardrails/scripts/install.sh`: installs the agent-guardrails plugin, whose hook keeps Claude Code "
+            "out of `.env` and key files, and the same guard as a Cursor `beforeReadFile` hook (SEC-014)."
+        )
+    manual: dict[str, int] = {}
+    for f in result.findings:
+        if f.rule_id not in USER_INSTALLER_RESOLVES:
+            manual[f.rule_id] = manual.get(f.rule_id, 0) + 1
+    if manual:
+        listed = ", ".join(f"{rid} ×{n}" if n > 1 else rid for rid, n in sorted(manual.items()))
+        steps.append(f"Edit by hand (`--user` never changes your files): {listed}.")
+    return _numbered_steps(steps, section)
 
 
 def external_scanner_summary(result: AuditResult) -> str:
@@ -225,9 +283,11 @@ def external_scanner_summary(result: AuditResult) -> str:
 
 
 def render_json(result: AuditResult) -> str:
+    shown = hide_home if result.scope == "user" else (lambda text: text)
     payload = {
         "version": __version__,
-        "repo_root": result.repo_root,
+        "scope": result.scope,
+        "repo_root": shown(result.repo_root),
         "overall_score": result.overall_score,
         "grade": result.grade,
         "ecosystems_detected": result.ecosystems_detected,
@@ -239,14 +299,14 @@ def render_json(result: AuditResult) -> str:
         "findings": [
             {
                 "rule_id": f.rule_id,
-                "title": f.title,
+                "title": shown(f.title),
                 "severity": f.severity.value,
                 "category": f.category.value,
-                "file_path": f.file_path,
+                "file_path": shown(f.file_path),
                 "line": f.line,
-                "why": f.why,
+                "why": shown(f.why),
                 "impact": f.impact,
-                "remediation": f.remediation,
+                "remediation": shown(f.remediation),
                 "auto_fixable": f.fix is not None,
             }
             for f in sorted(result.findings, key=lambda x: (-x.severity.rank, x.rule_id))
@@ -256,6 +316,7 @@ def render_json(result: AuditResult) -> str:
 
 
 def render_sarif(result: AuditResult) -> str:
+    shown = hide_home if result.scope == "user" else (lambda text: text)
     rules_map: dict[str, dict[str, object]] = {}
     sarif_results: list[dict[str, object]] = []
 
@@ -263,20 +324,20 @@ def render_sarif(result: AuditResult) -> str:
         if f.rule_id not in rules_map:
             rules_map[f.rule_id] = {
                 "id": f.rule_id,
-                "shortDescription": {"text": f.title},
-                "fullDescription": {"text": f.why},
-                "help": {"text": f"{f.remediation}\nImpact: {f.impact}"},
+                "shortDescription": {"text": shown(f.title)},
+                "fullDescription": {"text": shown(f.why)},
+                "help": {"text": shown(f"{f.remediation}\nImpact: {f.impact}")},
                 "defaultConfiguration": {"level": f.severity.sarif_level},
                 "properties": {"category": f.category.value, "severity": f.severity.value},
             }
 
-        uri = f.file_path if f.file_path != "." else "AGENTS.md"
+        uri = shown(f.file_path) if f.file_path != "." else "AGENTS.md"
         region = {"startLine": max(1, f.line or 1)}
         sarif_results.append(
             {
                 "ruleId": f.rule_id,
                 "level": f.severity.sarif_level,
-                "message": {"text": f"{f.title}: {f.why} Fix: {f.remediation}"},
+                "message": {"text": shown(f"{f.title}: {f.why} Fix: {f.remediation}")},
                 "locations": [
                     {
                         "physicalLocation": {

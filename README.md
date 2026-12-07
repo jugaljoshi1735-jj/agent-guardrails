@@ -31,7 +31,7 @@ Claude Code only, without the installer: `/plugin install agent-guardrails --mar
       +        "command": "bash ~/.cursor/hooks/agent-guardrails/pre-tool-guard.sh --mode cursor",
 ```
 
-In files you share with agent-guardrails, the lines it added or removed are shown in full; your own values appear as `***`. A run with nothing to do prints "Nothing changed".
+In files you share with agent-guardrails, the lines it added or removed are shown in full; your own values appear as `***`. A file that already existed is reported as Updated, with a backup, even when only our entries were added. Claude Code's own `claude plugin` command rewrites `~/.claude/settings.json`, so the installer copies that file first and reports any change the command made, naming keys whose hidden values changed. The installer never adds `deny` rules to your user settings; `--project` adds them to one repository. A run with nothing to do prints "Nothing changed".
 
 ## What runs, and when
 
@@ -70,11 +70,13 @@ agent-audit .                                # report and 0–100 score: securit
 agent-audit . --fix                          # preview each safe fix: file, line, and exactly what changes
 agent-audit . --fix --apply                  # chmod +x hooks, strip hidden Unicode, add .cursorignore, remove HIGH-risk permissions
 agent-audit . --format sarif -o audit.sarif --fail-on high    # CI gate (Markdown, JSON or SARIF)
+agent-audit --user                           # your own ~/.claude and ~/.cursor settings, read-only
 ```
 
 - Each finding points at its file and line, including the permission rules Claude Code saved when you chose "Always allow". `--fix --apply` removes only the HIGH-risk ones (`rm -rf`, `sudo`, your whole home folder, `--yolo`), after copying the file to `<file>.bak.<time>`; convenient ones such as `pip install *` are listed for you to decide.
 - Repeated findings of one kind share one block with a table, and your home folder is shown as `~`, so the report can be pasted into a ticket.
 - The report ends with **Next steps**: the commands to run, and what is left to review by hand.
+- A repository audit reads only the repository. `agent-audit --user` runs the security checks on your user-wide files instead: `~/.claude/settings.json` and `CLAUDE.md`, rules, hooks, and MCP servers in `~/.claude.json` and `~/.cursor`. It also checks that something user-wide (the plugin's hook, a `Read` deny rule or a Cursor `beforeReadFile` hook) keeps agents out of `.env`. It never changes these files and does not read repositories under your home folder.
 - Claude Code ignores `.claudeignore`, so the audit doesn't count it. Keep agents out of `.env` with `Read` deny rules (`--project .` adds them) or the plugin's hook.
 - `--external-tools` also runs `shellcheck` and `gitleaks` if they are installed. If either cannot finish, the report says so, and `--fail-on` or `--min-score` fails rather than passing silently.
 - The installer links the CLI into `~/.local/bin` and tells you if that folder is not on your `PATH`. Until it is, run `~/.agent-guardrails/bin/agent-audit`.
