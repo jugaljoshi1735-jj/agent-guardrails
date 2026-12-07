@@ -86,13 +86,15 @@ def main(argv: list[str] | None = None) -> int:
     if args.fix:
         fixes = collect_unique_fixes(result)
         if not args.apply:
-            sys.stderr.write(format_dry_run_plan(fixes) + "\n\n")
+            sys.stderr.write(format_dry_run_plan(repo_root, fixes) + "\n\n")
         else:
             applied = apply_fixes(repo_root, fixes)
             if applied:
                 sys.stderr.write("Applied safe mechanical fixes:\n")
-                for line in applied:
-                    sys.stderr.write(f"  + {line}\n")
+                for summary, details in applied:
+                    sys.stderr.write(f"  + {summary}\n")
+                    for detail in details:
+                        sys.stderr.write(f"      {detail}\n")
                 sys.stderr.write("\n")
                 result = run_audit(repo_root, enable_external_tools=args.external_tools)
             else:

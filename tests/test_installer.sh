@@ -100,8 +100,11 @@ snapshot_files "$FAKE_HOME"
 install_out=$(HOME="$FAKE_HOME" PATH="/usr/bin:/bin" bash "$INSTALLER" 2>&1)
 assert_nothing_deleted "$FAKE_HOME" "first install"
 [[ "$install_out" != *"AG_OLLAMA_REVIEW_MODEL"* ]] || { echo "FAIL unexpected Ollama prompt in install output: $install_out"; exit 1; }
-[[ "$install_out" == *"+ Added: Cursor skill (agent-guardrails-repo-memory)"* ]] || { echo "FAIL missing Added skill message: $install_out"; exit 1; }
+[[ "$install_out" == *"+ Added: Cursor skill (~/.cursor/skills/agent-guardrails-repo-memory/SKILL.md)"* ]] || { echo "FAIL missing Added skill message: $install_out"; exit 1; }
 [[ "$install_out" == *"+ Added: Claude Code rule"* ]] || { echo "FAIL missing Added Claude rule message: $install_out"; exit 1; }
+[[ "$install_out" == *"+ Added: Cursor rule (~/.cursor/rules/agent-guardrails.mdc)"* ]] || { echo "FAIL report must name the file it wrote: $install_out"; exit 1; }
+[[ "$install_out" == *"backup: ~/.cursor/hooks.json.bak."* ]] || { echo "FAIL hooks.json merge must print its backup path: $install_out"; exit 1; }
+[[ "$install_out" == *"is not on your PATH"* ]] || { echo "FAIL expected PATH hint when ~/.local/bin is not on PATH: $install_out"; exit 1; }
 
 bak_count_before=$(ls "${FAKE_HOME}/.cursor/hooks.json.bak."* 2>/dev/null | wc -l | tr -d ' ')
 second_out=$(HOME="$FAKE_HOME" PATH="/usr/bin:/bin" bash "$INSTALLER" 2>&1)
@@ -109,6 +112,8 @@ bak_count_after=$(ls "${FAKE_HOME}/.cursor/hooks.json.bak."* 2>/dev/null | wc -l
 [ "$bak_count_before" = "$bak_count_after" ] || { echo "FAIL no-op run created extra backup file!"; exit 1; }
 [[ "$second_out" == *"Nothing changed"* ]] || { echo "FAIL expected Nothing changed on second run, got: $second_out"; exit 1; }
 [[ "$second_out" != *"+ Added:"* && "$second_out" != *"~ Updated:"* ]] || { echo "FAIL unexpected changes on second run: $second_out"; exit 1; }
+on_path_out=$(HOME="$FAKE_HOME" PATH="${FAKE_HOME}/.local/bin:/usr/bin:/bin" bash "$INSTALLER" 2>&1)
+[[ "$on_path_out" != *"is not on your PATH"* ]] || { echo "FAIL PATH hint shown although ~/.local/bin is on PATH: $on_path_out"; exit 1; }
 
 # Simulate an upgrade where one new skill was added and one rule changed
 rm -rf "${FAKE_HOME}/.cursor/skills/agent-guardrails-repo-memory"
@@ -116,7 +121,7 @@ echo "OLD VERSION" >> "${FAKE_HOME}/.claude/rules/agent-guardrails.md"
 snapshot_files "$FAKE_HOME"
 upgrade_out=$(HOME="$FAKE_HOME" PATH="/usr/bin:/bin" bash "$INSTALLER" 2>&1)
 assert_nothing_deleted "$FAKE_HOME" "upgrade"
-[[ "$upgrade_out" == *"+ Added: Cursor skill (agent-guardrails-repo-memory)"* ]] || { echo "FAIL missing incremental Added message: $upgrade_out"; exit 1; }
+[[ "$upgrade_out" == *"+ Added: Cursor skill (~/.cursor/skills/agent-guardrails-repo-memory/SKILL.md)"* ]] || { echo "FAIL missing incremental Added message: $upgrade_out"; exit 1; }
 [[ "$upgrade_out" == *"~ Updated: Claude Code rule"* ]] || { echo "FAIL missing incremental Updated message: $upgrade_out"; exit 1; }
 [[ "$upgrade_out" == *"1 added, 1 updated"* ]] || { echo "FAIL expected 1 added, 1 updated count, got: $upgrade_out"; exit 1; }
 
@@ -197,6 +202,43 @@ HOME="$MINIMAL_HOME" PATH="/usr/bin:/bin" bash "$INSTALLER" --uninstall >/dev/nu
 rm -rf "$MINIMAL_HOME"
 echo "ok   --uninstall leaves hooks.json without hooks key byte-for-byte untouched"
 
+# 2d. JSON merges show what changed, but never a value the installer did not write (it may be a token)
+MASK_HOME=$(mktemp -d)
+mkdir -p "${MASK_HOME}/.cursor"
+cat << 'EOF' > "${MASK_HOME}/.cursor/hooks.json"
+{
+  "version": 1,
+  "hooks": {
+    "beforeShellExecution": [
+      {"command": "curl -H token:HOOKSECRET https://example.invalid/audit"}
+    ]
+  }
+}
+EOF
+mask_out=$(HOME="$MASK_HOME" PATH="/usr/bin:/bin" bash "$INSTALLER" --cursor-only 2>&1)
+mask_un=$(HOME="$MASK_HOME" PATH="/usr/bin:/bin" bash "$INSTALLER" --uninstall 2>&1)
+rm -rf "$MASK_HOME"
+[[ "$mask_out" != *"HOOKSECRET"* && "$mask_un" != *"HOOKSECRET"* ]] || { echo "FAIL a user's hook value was printed; mask values the installer did not write as ***: $mask_out $mask_un"; exit 1; }
+[[ "$mask_out" == *'"command": "***"'* ]] || { echo "FAIL expected the user's hook command shown as ***: $mask_out"; exit 1; }
+[[ "$mask_out" == *"+ "*"hooks/agent-guardrails/pre-tool-guard.sh --mode cursor"* ]] || { echo "FAIL expected the added hook entry as a + line: $mask_out"; exit 1; }
+[[ "$mask_un" == *"- "*"hooks/agent-guardrails/pre-tool-guard.sh --mode cursor"* ]] || { echo "FAIL expected the removed hook entry as a - line: $mask_un"; exit 1; }
+
+# A value at a place the installer manages is still the user's unless it is exactly what the installer writes.
+LOOKALIKE_HOME=$(mktemp -d)
+LOOKALIKE_REPO=$(mktemp -d)
+mkdir -p "${LOOKALIKE_HOME}/.cursor" "${LOOKALIKE_REPO}/.claude"
+cat << 'EOF' > "${LOOKALIKE_HOME}/.cursor/hooks.json"
+{"version": "SECRETVER", "hooks": {"stop": [{"command": "my --token=tok9 ~/.cursor/hooks/agent-guardrails/x --api=SECRETAPI", "env": {"T": "tok8"}}]}}
+EOF
+echo '{"permissions":{"allow":["Bash(npm test)"]},"enabledPlugins":{"agent-guardrails@agent-guardrails":"SECRETPLUG"}}' > "${LOOKALIKE_REPO}/.claude/settings.json"
+look_out=$(HOME="$LOOKALIKE_HOME" PATH="/usr/bin:/bin" bash "$INSTALLER" --cursor-only 2>&1)
+look_out+=$(HOME="$LOOKALIKE_HOME" PATH="/usr/bin:/bin" bash "$INSTALLER" --project "$LOOKALIKE_REPO" 2>&1)
+rm -rf "$LOOKALIKE_HOME" "$LOOKALIKE_REPO"
+for secret in SECRETVER SECRETAPI tok8 tok9 SECRETPLUG; do
+  [[ "$look_out" != *"$secret"* ]] || { echo "FAIL printed the user's value $secret; only values equal to what the installer writes may be unmasked: $look_out"; exit 1; }
+done
+echo "ok   hooks.json add/remove diffs show agent-guardrails lines and mask the user's values"
+
 # 3. Test --project zero-override merge (including null enabledPlugins & default '.' arg)
 mkdir -p "${TARGET_REPO}/.claude" "${TARGET_REPO}/.cursor/rules"
 echo '{"permissions":{"allow":["Bash(npm test)"]},"enabledPlugins":null}' > "${TARGET_REPO}/.claude/settings.json"
@@ -251,6 +293,60 @@ assert gi_lines == ["node_modules/", ".agents/memory/*.local.md"], gi_lines
 print("ok   --project --with-memory validates flags and initializes lessons.md & .gitignore idempotently")
 PY
 
+# 3c. --project shows the settings diff with the team's values masked, and refuses a folder that does not exist
+SECRET_REPO=$(mktemp -d)
+mkdir -p "${SECRET_REPO}/.claude"
+echo '{"permissions":{"allow":["Bash(npm test)"]},"env":{"API_TOKEN":"sk-test-SECRET123"}}' > "${SECRET_REPO}/.claude/settings.json"
+proj_out=$(HOME="$FAKE_HOME" PATH="/usr/bin:/bin" bash "$INSTALLER" --project "$SECRET_REPO" 2>&1)
+rm -rf "$SECRET_REPO"
+[[ "$proj_out" != *"SECRET123"* ]] || { echo "FAIL settings.json value printed; mask values the installer did not write as ***: $proj_out"; exit 1; }
+[[ "$proj_out" == *'"API_TOKEN": "***"'* ]] || { echo "FAIL expected the neighbouring user value shown as ***: $proj_out"; exit 1; }
+[[ "$proj_out" == *'+ '*'"agent-guardrails@agent-guardrails": true'* ]] || { echo "FAIL expected the added plugin entry as a + line: $proj_out"; exit 1; }
+[[ "$proj_out" == *"backup: "*"/.claude/settings.json.bak."* ]] || { echo "FAIL expected settings.json backup path: $proj_out"; exit 1; }
+
+MISSING_DIR="${TARGET_REPO}/no-such-folder/x"
+if HOME="$FAKE_HOME" PATH="/usr/bin:/bin" bash "$INSTALLER" --project "$MISSING_DIR" >/dev/null 2>&1; then
+  echo "FAIL --project with a missing folder must exit non-zero"; exit 1
+fi
+[ ! -e "${TARGET_REPO}/no-such-folder" ] || { echo "FAIL --project created a folder for a typo path"; exit 1; }
+NOT_A_DIR=$(mktemp)
+if HOME="$FAKE_HOME" PATH="/usr/bin:/bin" bash "$INSTALLER" --project "$NOT_A_DIR" >/dev/null 2>&1; then
+  echo "FAIL --project with a file path must exit non-zero"; rm -f "$NOT_A_DIR"; exit 1
+fi
+rm -f "$NOT_A_DIR"
+echo "ok   --project masks the team's settings values, prints the backup, and refuses missing folders"
+
+# 3d. A re-run that cannot reach GitHub keeps going on the local copy and says it could not check
+OFF_HOME=$(mktemp -d)
+OFF_DIR="${OFF_HOME}/.agent-guardrails"
+mkdir -p "$OFF_DIR"
+(cd "$ROOT_DIR" && tar --exclude .git --exclude __pycache__ -cf - .) | (cd "$OFF_DIR" && tar -xf -)
+git -C "$OFF_DIR" init -q
+git -C "$OFF_DIR" add -A
+git -C "$OFF_DIR" -c user.name=t -c user.email=t@example.invalid commit -qm local
+git -C "$OFF_DIR" remote add origin "${OFF_HOME}/unreachable.git"
+git -C "$OFF_DIR" config "branch.$(git -C "$OFF_DIR" rev-parse --abbrev-ref HEAD).remote" origin
+git -C "$OFF_DIR" config "branch.$(git -C "$OFF_DIR" rev-parse --abbrev-ref HEAD).merge" refs/heads/main
+HOME="$OFF_HOME" PATH="/usr/bin:/bin" bash -s -- --cursor-only < "$INSTALLER" >/dev/null 2>&1 || true
+if ! off_out=$(HOME="$OFF_HOME" PATH="/usr/bin:/bin" bash -s -- --cursor-only < "$INSTALLER" 2>&1); then
+  echo "FAIL offline re-run must finish on the local copy: $off_out"; rm -rf "$OFF_HOME"; exit 1
+fi
+rm -rf "$OFF_HOME"
+[[ "$off_out" == *"Couldn't check for updates"* ]] || { echo "FAIL offline re-run must say it could not check for updates: $off_out"; exit 1; }
+[[ "$off_out" != *"already up to date"* ]] || { echo "FAIL offline re-run must not claim up to date: $off_out"; exit 1; }
+echo "ok   offline re-run continues on the local copy without claiming it is up to date"
+
+# 3e. A python3 that cannot run (macOS stub without developer tools) stops the installer with a clear message
+STUB_BIN=$(mktemp -d)
+printf '#!/bin/sh\nexit 1\n' > "${STUB_BIN}/python3"
+chmod +x "${STUB_BIN}/python3"
+if stub_out=$(HOME="$FAKE_HOME" PATH="${STUB_BIN}:/usr/bin:/bin" bash "$INSTALLER" --cursor-only 2>&1); then
+  echo "FAIL installer must stop when python3 cannot run"; rm -rf "$STUB_BIN"; exit 1
+fi
+rm -rf "$STUB_BIN"
+[[ "$stub_out" == *"python3"*"xcode-select --install"* ]] || { echo "FAIL expected a python3 prerequisite message: $stub_out"; exit 1; }
+echo "ok   missing python3 is reported before anything is installed"
+
 # 3b. Test mock claude CLI success/failure reporting & non-git AG_INSTALL_DIR protection
 MOCK_BIN=$(mktemp -d)
 cat << 'EOF' > "${MOCK_BIN}/claude"
@@ -303,7 +399,10 @@ snapshot_files "$FAKE_HOME"
 out=$(HOME="$FAKE_HOME" PATH="${MOCK_BIN}:/usr/bin:/bin" MOCK_CLAUDE_FAIL=0 MOCK_CLAUDE_VER="1.2.0" bash "$INSTALLER" --claude-only 2>&1)
 assert_nothing_deleted "$FAKE_HOME" "plugin install"
 [[ "$out" == *"+ Added: Claude Code plugin (agent-guardrails@agent-guardrails v1.2.0)"* ]] || { echo "FAIL expected claude Added v1.2.0, got: $out"; rm -rf "$MOCK_BIN"; exit 1; }
-[[ "$out" == *"~ Updated: Claude Code rule (~/.claude/rules/agent-guardrails.md): cleared the duplicate rules"* ]] || { echo "FAIL expected duplicate rules to be cleared, got: $out"; rm -rf "$MOCK_BIN"; exit 1; }
+[[ "$out" == *"~ Updated: Claude Code rule (~/.claude/rules/agent-guardrails.md): cleared"*"duplicate lines"* ]] || { echo "FAIL expected duplicate rules to be cleared, got: $out"; rm -rf "$MOCK_BIN"; exit 1; }
+rules_bak=$(ls "${FAKE_HOME}/.claude/backups/agent-guardrails/agent-guardrails.md."* 2>/dev/null | head -n 1)
+[ -n "$rules_bak" ] && grep -q "Engineering standards" "$rules_bak" || { echo "FAIL clearing the rules file must keep a backup of the old text"; rm -rf "$MOCK_BIN"; exit 1; }
+[[ "$out" == *"backup: ~/.claude/backups/agent-guardrails/agent-guardrails.md."* ]] || { echo "FAIL expected the rules backup path in the report: $out"; rm -rf "$MOCK_BIN"; exit 1; }
 [ -f "${FAKE_HOME}/.claude/rules/agent-guardrails.md" ] && ! grep -q "Engineering standards" "${FAKE_HOME}/.claude/rules/agent-guardrails.md" \
   || { echo "FAIL rules file must be kept but emptied of the rules the plugin already loads"; rm -rf "$MOCK_BIN"; exit 1; }
 [ "$(cat "${FAKE_HOME}/.claude/rules/personal.md")" = "MY EXISTING MODULAR RULE" ] || { echo "FAIL personal rule touched"; rm -rf "$MOCK_BIN"; exit 1; }

@@ -211,6 +211,58 @@ class AgentAuditSuiteTests(unittest.TestCase):
             self.assertNotIn("\u200b", agents_after)
             self.assertIn("# Project Guide", agents_after)
 
+    def test_fix_preview_and_apply_show_each_file_and_exact_change(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            hook = self._write(tmp, ".claude/hooks/pre.sh", "#!/bin/sh\nexit 0\n")
+            self._write(tmp, ".claude/settings.json", json.dumps({"hooks": {"PreToolUse": [
+                {"matcher": "Bash", "hooks": [{"type": "command", "command": "bash .claude/hooks/pre.sh"}]}
+            ]}}))
+            agents = self._write(tmp, "AGENTS.md", "# Guide\nfine line\nHidden​char and ‮flip\n")
+            with open(agents, "rb") as f:
+                agents_bytes = f.read()
+
+            code, _, err_dry = self._run_cli([tmp, "--fix"])
+            self.assertEqual(code, 0)
+            self.assertIn(".claude/hooks/pre.sh", err_dry)
+            self.assertIn("mode 0644 -> 0755", err_dry)
+            self.assertIn("line 3: U+200B, U+202E", err_dry)
+            self.assertIn("+ .env", err_dry)
+            self.assertNotIn("​", err_dry)
+            self.assertNotIn("‮", err_dry)
+            self.assertEqual(os.stat(hook).st_mode & 0o777, 0o644)
+            with open(agents, "rb") as f:
+                self.assertEqual(f.read(), agents_bytes)
+            self.assertFalse(os.path.exists(os.path.join(tmp, ".claudeignore")))
+
+            code, _, err_apply = self._run_cli([tmp, "--fix", "--apply"])
+            self.assertEqual(code, 0)
+            self.assertIn("mode 0644 -> 0755", err_apply)
+            self.assertIn("line 3: U+200B, U+202E", err_apply)
+            self.assertIn("+ .env", err_apply)
+            self.assertNotIn("​", err_apply)
+            self.assertNotIn("‮", err_apply)
+            self.assertEqual(os.stat(hook).st_mode & 0o777, 0o755)
+
+    def test_fix_preview_lists_refused_targets_and_counts_lines_like_an_editor(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as outside:
+            target = os.path.join(outside, "x.sh")
+            with open(target, "w", encoding="utf-8") as f:
+                f.write("#!/bin/sh\n")
+            os.chmod(target, 0o644)
+            os.makedirs(os.path.join(tmp, ".claude/hooks"))
+            os.symlink(target, os.path.join(tmp, ".claude/hooks/x.sh"))
+            self._write(tmp, ".claude/settings.json", json.dumps({"hooks": {"PreToolUse": [
+                {"matcher": "Bash", "hooks": [{"type": "command", "command": "bash .claude/hooks/x.sh"}]}
+            ]}}))
+            self._write(tmp, "AGENTS.md", "# Guide\npage\x0cbreak\nHidden\u200bchar\n")
+
+            code, _, err = self._run_cli([tmp, "--fix"])
+            self.assertEqual(code, 0)
+            self.assertIn("Dry-Run Plan", err)
+            self.assertIn("line 3: U+200B", err)
+            self.assertEqual(os.stat(target).st_mode & 0o777, 0o644)
+            self.assertIn("skipped: Refusing symlink autofix target: .claude/hooks/x.sh", err)
+
     def test_self_audit_on_agent_guardrails_scores_grade_a(self) -> None:
         result = run_audit(REPO_ROOT)
         high_or_crit = [

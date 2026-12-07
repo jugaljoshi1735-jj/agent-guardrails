@@ -24,8 +24,17 @@ RULES_MARKER='Engineering standards from `agent-guardrails`'
 SCRIPT_PATH="${BASH_SOURCE[0]:-}"
 if [ -z "$SCRIPT_PATH" ] || [ ! -f "$(cd "$(dirname "$SCRIPT_PATH")/.." 2>/dev/null && pwd)/plugins/agent-guardrails/.claude-plugin/plugin.json" ]; then
   CLONE_DIR="${AG_INSTALL_DIR:-${HOME}/.agent-guardrails}"
+  # macOS ships git and python3 stubs that exist on PATH but only offer to install the developer tools.
+  if ! git --version >/dev/null 2>&1; then
+    echo "Error: git is required but cannot run. On macOS, install the developer tools: xcode-select --install" >&2
+    exit 1
+  fi
   if [ -d "${CLONE_DIR}/.git" ]; then
-    git -C "$CLONE_DIR" pull --ff-only -q
+    if ! pull_err="$(git -C "$CLONE_DIR" pull --ff-only -q 2>&1)"; then
+      echo "warning: couldn't update ${CLONE_DIR}: ${pull_err%%$'\n'*}" >&2
+      echo "         Using the local copy." >&2
+      export AG_UPDATE_CHECK_FAILED=1
+    fi
   elif [ -e "$CLONE_DIR" ] && [ -n "$(ls -A "$CLONE_DIR" 2>/dev/null || true)" ]; then
     echo "Error: ${CLONE_DIR} already exists and is not a git repository. Set AG_INSTALL_DIR to an empty path." >&2
     exit 1
@@ -33,6 +42,11 @@ if [ -z "$SCRIPT_PATH" ] || [ ! -f "$(cd "$(dirname "$SCRIPT_PATH")/.." 2>/dev/n
     git clone -q "$REPO_URL" "$CLONE_DIR"
   fi
   exec bash "${CLONE_DIR}/scripts/install.sh" "$@"
+fi
+
+if ! python3 -c '' >/dev/null 2>&1; then
+  echo "Error: python3 is required but cannot run. On macOS, install the developer tools: xcode-select --install" >&2
+  exit 1
 fi
 
 ROOT_DIR="$(cd "$(dirname "$SCRIPT_PATH")/.." && pwd)"
@@ -43,9 +57,21 @@ UPDATED=()
 REMOVED=()
 VERSION_MISMATCH="0"
 
-record_add() { ADDED+=("$1"); }
-record_update() { UPDATED+=("$1"); }
-record_remove() { REMOVED+=("$1"); }
+# An optional second argument is a block of detail lines printed under the item.
+with_detail() {
+  if [ -n "${2:-}" ]; then printf '%s\n%s' "$1" "$2"; else printf '%s' "$1"; fi
+}
+record_add() { ADDED+=("$(with_detail "$1" "${2:-}")"); }
+record_update() { UPDATED+=("$(with_detail "$1" "${2:-}")"); }
+record_remove() { REMOVED+=("$(with_detail "$1" "${2:-}")"); }
+
+tilde() {
+  case "$1" in
+    "$HOME") printf '~' ;;
+    "$HOME"/*) printf '~%s' "${1#"$HOME"}" ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
 
 # Copy file only when missing or content differs; preserves mtime and reports exact Added/Updated status.
 sync_file() {
@@ -58,7 +84,7 @@ sync_file() {
     mkdir -p "$(dirname "$dst")"
     cp "$src" "$dst"
     [ "$mode_exec" = "1" ] && chmod +x "$dst"
-    record_add "$label"
+    record_add "$label ($(tilde "$dst"))"
     return 0
   fi
 
@@ -70,14 +96,14 @@ sync_file() {
   if [ "$content_same" = "1" ]; then
     if [ "$mode_exec" = "1" ] && [ ! -x "$dst" ]; then
       chmod +x "$dst"
-      record_update "$label (+x permission)"
+      record_update "$label ($(tilde "$dst")): +x permission"
     fi
     return 0
   fi
 
   cp "$src" "$dst"
   [ "$mode_exec" = "1" ] && chmod +x "$dst"
-  record_update "$label"
+  record_update "$label ($(tilde "$dst"))"
 }
 
 find_claude_bin() {
@@ -137,6 +163,62 @@ import tempfile
 
 action = sys.argv[1]
 target_file = sys.argv[2]
+HOOK_MARKER = "hooks/agent-guardrails/"
+MAX_DIFF_LINES = 30
+
+
+def tilde(path):
+    home = os.path.expanduser("~")
+    if home and home != "/" and (path == home or path.startswith(home + os.sep)):
+        return "~" + path[len(home):]
+    return path
+
+
+def written_by_us(path, node):
+    # Only an exact match with what the installer writes counts: a user's own value at the same
+    # place (an older hook entry with extra fields, a custom version, their own plugin setting) stays masked.
+    if action.startswith("cursor-hooks"):
+        if path == ("version",):
+            return node == 1
+        return len(path) == 3 and path[0] == "hooks" and node in our_hook_entries
+    return len(path) == 2 and our_settings_values.get((path[0], path[1]), object()) == node
+
+
+def mask(node, path=()):
+    # Shared config files can hold tokens (env blocks, hook commands), so only values the
+    # installer itself wrote are ever printed; every other value is shown as ***.
+    if written_by_us(path, node):
+        return node
+    if isinstance(node, dict):
+        return {k: mask(v, path + (k,)) for k, v in node.items()}
+    if isinstance(node, list):
+        return [mask(v, path + (i,)) for i, v in enumerate(node)]
+    return "***"
+
+
+def change_detail(old, new, backup):
+    import difflib
+
+    lines = []
+    if backup:
+        lines.append(f"backup: {tilde(backup)}")
+    if old is None:
+        # A new file holds only what the installer wrote; the report line already says it was added.
+        return ["      new file"]
+    a = json.dumps(mask(old), indent=2).splitlines()
+    b = json.dumps(mask(new), indent=2).splitlines()
+    diff = []
+    for line in list(difflib.unified_diff(a, b, lineterm="", n=1))[2:]:
+        if line.startswith("@@"):
+            if diff:
+                diff.append(" ...")
+            continue
+        diff.append(line)
+    if len(diff) > MAX_DIFF_LINES:
+        extra = len(diff) - MAX_DIFF_LINES
+        diff = diff[:MAX_DIFF_LINES] + [f" ... {extra} more lines" + (" (see backup)" if backup else "")]
+    return ["      " + ln for ln in lines + diff]
+
 
 if os.path.exists(target_file):
     existed = True
@@ -155,6 +237,8 @@ if not isinstance(data, dict):
 
 before = copy.deepcopy(data)
 had_ours = False
+our_settings_values = {}
+our_hook_entries = []
 
 if action in ("cursor-hooks-add", "cursor-hooks-remove"):
     guard_cmd = sys.argv[3]
@@ -181,6 +265,7 @@ if action in ("cursor-hooks-add", "cursor-hooks-remove"):
         "stop": {"command": stop_cmd},
     }
 
+    our_hook_entries.extend(managed_events.values())
     for event_name, desired_entry in managed_events.items():
         cur_list = hooks.get(event_name)
         if cur_list is None:
@@ -221,6 +306,7 @@ elif action == "project-settings-merge":
         if not isinstance(existing, dict):
             raise SystemExit(f"Refusing to modify non-object '{top_key}' in {target_file}")
         for k, v in tmpl.get(top_key, {}).items():
+            our_settings_values[(top_key, k)] = v
             if k in existing:
                 had_ours = True
             existing.setdefault(k, v)
@@ -228,9 +314,11 @@ elif action == "project-settings-merge":
 if data != before or (not existed and action != "cursor-hooks-remove"):
     parent = os.path.dirname(os.path.abspath(target_file))
     os.makedirs(parent, exist_ok=True)
+    backup = ""
     if existed:
         ts = datetime.datetime.now().strftime("%Y%m%d%H%M%S")
-        shutil.copy2(target_file, f"{target_file}.bak.{ts}")
+        backup = f"{target_file}.bak.{ts}"
+        shutil.copy2(target_file, backup)
     fd, tmp_path = tempfile.mkstemp(dir=parent, prefix=".tmp.", suffix=".json")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as out:
@@ -247,9 +335,22 @@ if data != before or (not existed and action != "cursor-hooks-remove"):
         print("ADDED")
     else:
         print("UPDATED")
+    for line in change_detail(before if existed else None, data, backup):
+        print(line)
 else:
     print("UNCHANGED")
 PY
+}
+
+# json_merge_tool prints its status on the first line and indented detail lines after it.
+run_json_merge() {
+  local out
+  out="$(json_merge_tool "$@")"
+  MERGE_STATUS="${out%%$'\n'*}"
+  MERGE_DETAIL=""
+  if [ "$out" != "$MERGE_STATUS" ]; then
+    MERGE_DETAIL="${out#*$'\n'}"
+  fi
 }
 
 install_cursor_derived_skill() {
@@ -261,29 +362,28 @@ install_cursor_derived_skill() {
   sed "s/^name: ${skill_slug}$/name: ${cursor_name}/" \
     "${ROOT_DIR}/plugins/agent-guardrails/skills/${skill_slug}/SKILL.md" \
     > "$tmp_skill"
-  sync_file "$tmp_skill" "$dst_file" "Cursor skill (${cursor_name})" || { rm -f "$tmp_skill"; return 1; }
+  sync_file "$tmp_skill" "$dst_file" "Cursor skill" || { rm -f "$tmp_skill"; return 1; }
   rm -f "$tmp_skill"
 }
 
 install_cursor_user() {
-  sync_file "${ROOT_DIR}/cursor/rules/agent-guardrails.mdc" "${HOME}/.cursor/rules/agent-guardrails.mdc" "Cursor rule (agent-guardrails.mdc)"
-  sync_file "${ROOT_DIR}/cursor/agents/agent-guardrails-cross-reviewer.md" "${HOME}/.cursor/agents/agent-guardrails-cross-reviewer.md" "Cursor subagent (agent-guardrails-cross-reviewer)"
-  sync_file "${ROOT_DIR}/cursor/skills/agent-guardrails-verified-review/SKILL.md" "${HOME}/.cursor/skills/agent-guardrails-verified-review/SKILL.md" "Cursor skill (agent-guardrails-verified-review)"
+  sync_file "${ROOT_DIR}/cursor/rules/agent-guardrails.mdc" "${HOME}/.cursor/rules/agent-guardrails.mdc" "Cursor rule"
+  sync_file "${ROOT_DIR}/cursor/agents/agent-guardrails-cross-reviewer.md" "${HOME}/.cursor/agents/agent-guardrails-cross-reviewer.md" "Cursor subagent"
+  sync_file "${ROOT_DIR}/cursor/skills/agent-guardrails-verified-review/SKILL.md" "${HOME}/.cursor/skills/agent-guardrails-verified-review/SKILL.md" "Cursor skill"
 
   for slug in "lock-in-correction" "root-cause-debug" "test-at-seam" "repo-memory" "repo-audit"; do
     install_cursor_derived_skill "$slug"
   done
 
-  sync_file "${ROOT_DIR}/cursor/hooks/cursor-stop-check.sh" "${HOME}/.cursor/hooks/agent-guardrails/cursor-stop-check.sh" "Cursor hook script (cursor-stop-check.sh)" "1"
-  sync_file "${ROOT_DIR}/plugins/agent-guardrails/scripts/pre-tool-guard.sh" "${HOME}/.cursor/hooks/agent-guardrails/pre-tool-guard.sh" "Cursor hook script (pre-tool-guard.sh)" "1"
-  sync_file "${ROOT_DIR}/plugins/agent-guardrails/scripts/cross-model-review.sh" "${HOME}/.cursor/hooks/agent-guardrails/cross-model-review.sh" "Cursor helper (cross-model-review.sh)" "1"
+  sync_file "${ROOT_DIR}/cursor/hooks/cursor-stop-check.sh" "${HOME}/.cursor/hooks/agent-guardrails/cursor-stop-check.sh" "Cursor hook script" "1"
+  sync_file "${ROOT_DIR}/plugins/agent-guardrails/scripts/pre-tool-guard.sh" "${HOME}/.cursor/hooks/agent-guardrails/pre-tool-guard.sh" "Cursor hook script" "1"
+  sync_file "${ROOT_DIR}/plugins/agent-guardrails/scripts/cross-model-review.sh" "${HOME}/.cursor/hooks/agent-guardrails/cross-model-review.sh" "Cursor helper" "1"
 
-  local hook_status
-  hook_status="$(json_merge_tool "cursor-hooks-add" "${HOME}/.cursor/hooks.json" "$CURSOR_GUARD_CMD" "$CURSOR_STOP_CMD")"
-  if [ "$hook_status" = "ADDED" ]; then
-    record_add "Cursor hooks registration (~/.cursor/hooks.json)"
-  elif [ "$hook_status" = "UPDATED" ]; then
-    record_update "Cursor hooks registration (~/.cursor/hooks.json)"
+  run_json_merge "cursor-hooks-add" "${HOME}/.cursor/hooks.json" "$CURSOR_GUARD_CMD" "$CURSOR_STOP_CMD"
+  if [ "$MERGE_STATUS" = "ADDED" ]; then
+    record_add "Cursor hooks registration (~/.cursor/hooks.json)" "$MERGE_DETAIL"
+  elif [ "$MERGE_STATUS" = "UPDATED" ]; then
+    record_update "Cursor hooks registration (~/.cursor/hooks.json)" "$MERGE_DETAIL"
   fi
 }
 
@@ -383,8 +483,15 @@ clear_duplicate_user_rules() {
   # The plugin's SessionStart hook already loads rules.md, so a second copy doubles the per-session cost and
   # drifts between versions. The file stays: install and upgrade never delete a file the user already has.
   if [ -f "$USER_RULES_FILE" ] && [ ! -L "$USER_RULES_FILE" ] && head -n 1 "$USER_RULES_FILE" | grep -qF "$RULES_MARKER"; then
+    # The backup lives outside ~/.claude/rules so it is never loaded as a second copy of the rules.
+    local n_lines backup_dir backup
+    n_lines="$(wc -l < "$USER_RULES_FILE" | tr -d ' ')"
+    backup_dir="${HOME}/.claude/backups/agent-guardrails"
+    backup="${backup_dir}/agent-guardrails.md.$(date +%Y%m%d%H%M%S)"
+    mkdir -p "$backup_dir"
+    cp -p "$USER_RULES_FILE" "$backup"
     : > "$USER_RULES_FILE"
-    record_update "Claude Code rule (~/.claude/rules/agent-guardrails.md): cleared the duplicate rules; file kept, the plugin loads them"
+    record_update "Claude Code rule (~/.claude/rules/agent-guardrails.md): cleared ${n_lines} duplicate lines; file kept, the plugin loads them" "      backup: $(tilde "$backup")"
   fi
 }
 
@@ -394,7 +501,7 @@ install_claude_user() {
   if [ -n "$claude_bin" ] && install_claude_plugin "$claude_bin"; then
     clear_duplicate_user_rules
   else
-    sync_file "${ROOT_DIR}/plugins/agent-guardrails/rules.md" "$USER_RULES_FILE" "Claude Code rule (~/.claude/rules/agent-guardrails.md)"
+    sync_file "${ROOT_DIR}/plugins/agent-guardrails/rules.md" "$USER_RULES_FILE" "Claude Code rule"
   fi
 }
 
@@ -403,15 +510,14 @@ install_project() {
   local with_memory="$2"
   mkdir -p "${target_repo}/.claude" "${target_repo}/.cursor/rules"
 
-  local settings_status
-  settings_status="$(json_merge_tool "project-settings-merge" "${target_repo}/.claude/settings.json" "${ROOT_DIR}/templates/project-settings.json")"
-  if [ "$settings_status" = "ADDED" ]; then
-    record_add "Project Claude settings (${target_repo}/.claude/settings.json)"
-  elif [ "$settings_status" = "UPDATED" ]; then
-    record_update "Project Claude settings (${target_repo}/.claude/settings.json)"
+  run_json_merge "project-settings-merge" "${target_repo}/.claude/settings.json" "${ROOT_DIR}/templates/project-settings.json"
+  if [ "$MERGE_STATUS" = "ADDED" ]; then
+    record_add "Project Claude settings ($(tilde "${target_repo}/.claude/settings.json"))" "$MERGE_DETAIL"
+  elif [ "$MERGE_STATUS" = "UPDATED" ]; then
+    record_update "Project Claude settings ($(tilde "${target_repo}/.claude/settings.json"))" "$MERGE_DETAIL"
   fi
 
-  sync_file "${ROOT_DIR}/cursor/rules/agent-guardrails.mdc" "${target_repo}/.cursor/rules/agent-guardrails.mdc" "Project Cursor rule (${target_repo}/.cursor/rules/agent-guardrails.mdc)"
+  sync_file "${ROOT_DIR}/cursor/rules/agent-guardrails.mdc" "${target_repo}/.cursor/rules/agent-guardrails.mdc" "Project Cursor rule"
 
   if [ ! -f "${target_repo}/.claude/agent-check.sh" ] && [ ! -f "${target_repo}/.cursor/agent-check.sh" ]; then
     cp "${ROOT_DIR}/templates/agent-check.sh" "${target_repo}/.claude/agent-check.sh"
@@ -450,6 +556,10 @@ print_change_report() {
       echo "Nothing changed (${scope_label}); see the version warning above."
       return 0
     fi
+    if [ "${AG_UPDATE_CHECK_FAILED:-0}" = "1" ]; then
+      echo "Nothing changed (${scope_label}). Couldn't check for updates (git pull failed); using the local copy, v${PLUGIN_VERSION}."
+      return 0
+    fi
     echo "✔ Nothing changed — agent-guardrails (v${PLUGIN_VERSION}) is already up to date (${scope_label}; existing configs untouched)."
     return 0
   fi
@@ -466,6 +576,18 @@ print_change_report() {
     return 0
   fi
   echo "✔ agent-guardrails (v${PLUGIN_VERSION}) synced (${#ADDED[@]} added, ${#UPDATED[@]} updated; existing configs untouched)."
+  if [ "${AG_UPDATE_CHECK_FAILED:-0}" = "1" ]; then
+    echo "Couldn't check for updates (git pull failed); this is the local copy, v${PLUGIN_VERSION}."
+  fi
+}
+
+print_path_hint() {
+  [ -L "${HOME}/.local/bin/agent-audit" ] || return 0
+  case ":${PATH}:" in
+    *":${HOME}/.local/bin:"* | *":${HOME}/.local/bin/:"*) return 0 ;;
+  esac
+  echo "Note: ~/.local/bin is not on your PATH. Run $(tilde "${ROOT_DIR}/bin/agent-audit"), or add this to your shell profile:"
+  echo '  export PATH="$HOME/.local/bin:$PATH"'
 }
 
 uninstall_all() {
@@ -490,7 +612,7 @@ uninstall_all() {
     "${HOME}/.cursor/agents/agent-guardrails-cross-reviewer.md"; do
     if [ -f "$f" ]; then
       rm -f "$f"
-      record_remove "$f"
+      record_remove "$(tilde "$f")"
     fi
   done
 
@@ -504,7 +626,7 @@ uninstall_all() {
     "${HOME}/.cursor/hooks/agent-guardrails"; do
     if [ -d "$d" ]; then
       rm -rf "$d"
-      record_remove "$d"
+      record_remove "$(tilde "$d")"
     fi
   done
 
@@ -518,10 +640,9 @@ uninstall_all() {
     fi
   fi
 
-  local hook_rm_status
-  hook_rm_status="$(json_merge_tool "cursor-hooks-remove" "${HOME}/.cursor/hooks.json" "$CURSOR_GUARD_CMD" "$CURSOR_STOP_CMD")"
-  if [ "$hook_rm_status" = "REMOVED" ]; then
-    record_remove "Cursor hooks entries (~/.cursor/hooks.json)"
+  run_json_merge "cursor-hooks-remove" "${HOME}/.cursor/hooks.json" "$CURSOR_GUARD_CMD" "$CURSOR_STOP_CMD"
+  if [ "$MERGE_STATUS" = "REMOVED" ]; then
+    record_remove "Cursor hooks entries (~/.cursor/hooks.json)" "$MERGE_DETAIL"
   fi
 
   if [ "${#REMOVED[@]}" -eq 0 ]; then
@@ -572,6 +693,14 @@ fi
 case "$MODE" in
   uninstall) uninstall_all ;;
   project)
+    if [ ! -e "$PROJECT_DIR" ]; then
+      echo "Error: project folder '${PROJECT_DIR}' does not exist." >&2
+      exit 1
+    elif [ ! -d "$PROJECT_DIR" ]; then
+      echo "Error: '${PROJECT_DIR}' is not a folder." >&2
+      exit 1
+    fi
+    PROJECT_DIR="$(cd "$PROJECT_DIR" && pwd)"
     install_project "$PROJECT_DIR" "$WITH_MEMORY"
     print_change_report "project ${PROJECT_DIR}"
     ;;
@@ -579,11 +708,13 @@ case "$MODE" in
     install_cursor_user
     install_cli_symlink
     print_change_report "Cursor"
+    print_path_hint
     ;;
   claude)
     install_claude_user
     install_cli_symlink
     print_change_report "Claude Code"
+    print_path_hint
     ;;
   both)
     install_claude_user
@@ -593,5 +724,6 @@ case "$MODE" in
     if [ "${#ADDED[@]}" -gt 0 ] || [ "${#UPDATED[@]}" -gt 0 ]; then
       echo "Start a new Claude Code / Cursor chat (or run /reload-plugins in Claude Code)."
     fi
+    print_path_hint
     ;;
 esac

@@ -8,16 +8,30 @@ Engineering guardrails for **Claude Code** and **Cursor**: rules, skills, hooks 
 curl -fsSL https://raw.githubusercontent.com/jugaljoshi1735-jj/agent-guardrails/main/scripts/install.sh | bash
 ```
 
-Then start a new chat (or run `/reload-plugins` in Claude Code).
+Then start a new chat (or run `/reload-plugins` in Claude Code). To install for one tool only, add `-s -- --claude-only` or `-s -- --cursor-only` after `bash`.
 
-Prefer to read the script first? Clone and run it:
+Prefer to read the script first? Clone and run it (if `~/.agent-guardrails` already exists, skip the clone: the installer updates it):
 
 ```bash
 git clone https://github.com/jugaljoshi1735-jj/agent-guardrails.git ~/.agent-guardrails
 bash ~/.agent-guardrails/scripts/install.sh     # --claude-only or --cursor-only to limit it
 ```
 
-**To update, run the same install command again.** Re-running is safe: it pulls the latest version, upgrades the Claude Code plugin, and prints exactly what it added, updated or removed (or "Nothing changed").
+Claude Code only, without the installer: `/plugin install agent-guardrails --marketplace jugaljoshi1735-jj/agent-guardrails`. This skips Cursor, the `agent-audit` command and the cleanup of rules left by older installs.
+
+**To update, run the same install command again.** Re-running is safe. It pulls the latest version (or says it couldn't, and uses the copy you have), upgrades the Claude Code plugin, and lists every file it touched:
+
+```text
+  + Added: Cursor skill (~/.cursor/skills/agent-guardrails-test-at-seam/SKILL.md)
+  ~ Updated: Cursor hooks registration (~/.cursor/hooks.json)
+      backup: ~/.cursor/hooks.json.bak.20261207221500
+               "command": "***"
+      +      },
+      +      {
+      +        "command": "bash ~/.cursor/hooks/agent-guardrails/pre-tool-guard.sh --mode cursor",
+```
+
+In files you share with agent-guardrails, the lines it added or removed are shown in full; your own values appear as `***`. A run with nothing to do prints "Nothing changed".
 
 ## What runs, and when
 
@@ -38,10 +52,10 @@ In Claude Code these come as the namespaced plugin `agent-guardrails@agent-guard
 ## Add to a team repository
 
 ```bash
-bash ~/.agent-guardrails/scripts/install.sh --project /path/to/repo    # add --with-memory for repo-memory
+cd your-repo && bash ~/.agent-guardrails/scripts/install.sh --project .    # add --with-memory for repo-memory
 ```
 
-This adds, without overwriting anything already there:
+The folder must already exist. This adds, without overwriting anything already there:
 
 - the plugin entry in `.claude/settings.json`, so teammates are offered it;
 - `.cursor/rules/agent-guardrails.mdc`;
@@ -52,33 +66,36 @@ Commit the files.
 ## Audit a repository
 
 ```bash
-agent-audit /path/to/repo                    # report and 0–100 score: security, token cost, hooks, discipline
-agent-audit . --fix                          # preview safe fixes (changes nothing)
+agent-audit .                                # report and 0–100 score: security, token cost, hooks, discipline
+agent-audit . --fix                          # preview each safe fix: file, mode change, hidden characters, lines to add
 agent-audit . --fix --apply                  # chmod +x hooks, strip hidden Unicode, add secret patterns to .claudeignore
 agent-audit . --format sarif -o audit.sarif --fail-on high    # CI gate (Markdown, JSON or SARIF)
 ```
 
-- `--external-tools` also runs `shellcheck` and `gitleaks` if they are installed. If either cannot finish, the report says so and `--fail-on` fails rather than passing silently.
-- The installer links the CLI into `~/.local/bin`. If that folder is not on your `PATH`, run `~/.agent-guardrails/bin/agent-audit`.
+- `--external-tools` also runs `shellcheck` and `gitleaks` if they are installed. If either cannot finish, the report says so, and `--fail-on` or `--min-score` fails rather than passing silently.
+- The installer links the CLI into `~/.local/bin` and tells you if that folder is not on your `PATH`. Until it is, run `~/.agent-guardrails/bin/agent-audit`.
 - [docs/best-practices-top-20.md](./docs/best-practices-top-20.md) explains the practices behind each check.
 
 ## Use a different model family for reviews
 
-By default `verified-review` hands the diff to the `cross-reviewer` subagent on a different model tier (Opus ↔ Sonnet). To use another model family instead:
+By default `verified-review` hands the diff to the `cross-reviewer` subagent on a different model tier (Opus ↔ Sonnet). To use another model family instead, set **one** of these:
 
 ```bash
-export AG_OLLAMA_REVIEW_MODEL="gemma4:26b"                     # a local Ollama model
-export AG_CROSS_REVIEW_CMD="gemini -p 'Review this git diff'"   # or any CLI that reads the diff on stdin
+export AG_OLLAMA_REVIEW_MODEL="gemma4:26b"    # a local Ollama model
 ```
 
-The command can also go in `~/.config/agent-guardrails/reviewer-cmd`. A repository's own `.claude/reviewer-cmd` is ignored unless you set `AG_ALLOW_REPO_REVIEWER_CMD=1`, so a cloned repo cannot run commands on your machine.
+```bash
+export AG_CROSS_REVIEW_CMD="gemini -p 'Review this git diff'"    # any CLI that reads the diff on stdin
+```
+
+If both are set, `AG_CROSS_REVIEW_CMD` wins. The command can also go in `~/.config/agent-guardrails/reviewer-cmd`. A repository's own `.claude/reviewer-cmd` is ignored unless you set `AG_ALLOW_REPO_REVIEWER_CMD=1`, so a cloned repo cannot run commands on your machine.
 
 ## Safe with your existing setup
 
 - Never edits your `CLAUDE.md`, `settings.json`, rules or skills. Everything it adds is namespaced (`agent-guardrails:*` in Claude Code, `agent-guardrails-*` in Cursor).
-- `~/.cursor/hooks.json` is merged: your hooks stay, a timestamped backup is kept, and a malformed file is left untouched.
+- `~/.cursor/hooks.json` and a project's `.claude/settings.json` are merged: your entries stay, a timestamped backup is kept and its path printed, and a malformed file is left untouched.
 - The hooks allow an action by exiting quietly, so your own stricter hooks and `permissions.deny` rules still apply. To turn off one guard, set `AG_DISABLE_GIT_GUARD=1` or `AG_DISABLE_SECRET_GUARD=1`.
-- Install and upgrade never delete your files. In Claude Code the plugin loads the rules at session start; if an older install left the same rules in `~/.claude/rules/agent-guardrails.md`, that file is kept and only its duplicate text is cleared. The installer writes the rules there only when the `claude` CLI is unavailable.
+- Install and upgrade never delete your files. In Claude Code the plugin loads the rules at session start; if an older install left the same rules in `~/.claude/rules/agent-guardrails.md`, that file is kept and only its duplicate text is cleared (a copy goes to `~/.claude/backups/agent-guardrails/`). The installer writes the rules there only when the `claude` CLI is unavailable.
 
 ## Uninstall
 
