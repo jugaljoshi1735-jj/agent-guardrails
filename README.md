@@ -8,7 +8,7 @@ Engineering guardrails for **Claude Code** and **Cursor**: rules, skills and hoo
 curl -fsSL https://raw.githubusercontent.com/jugaljoshi1735-jj/agent-guardrails/main/scripts/install.sh | bash
 ```
 
-Then start a new chat (or run `/reload-plugins` in Claude Code). To install for one tool only, add `-s -- --claude-only` or `-s -- --cursor-only` after `bash`.
+Then reload your sessions and check the install: see [After installing or updating](#after-installing-or-updating-reload-then-check) below. To install for one tool only, add `-s -- --claude-only` or `-s -- --cursor-only` after `bash`.
 
 Prefer to read the script first? Clone and run it (if `~/.agent-guardrails` already exists, skip the clone: the installer updates it):
 
@@ -33,14 +33,58 @@ Claude Code only, without the installer: `/plugin install agent-guardrails --mar
 
 In files you share with agent-guardrails, the lines it added or removed are shown in full; your own values appear as `***`. A file that already existed is reported as Updated, with a backup, even when only our entries were added. Claude Code's own `claude plugin` command rewrites `~/.claude/settings.json`, so the installer copies that file first and reports any change the command made, naming keys whose hidden values changed. The installer never adds `deny` rules to your user settings; `--project` adds them to one repository. A run with nothing to do prints "Nothing changed".
 
-### Check the install
+## After installing or updating: reload, then check
+
+**A Claude Code or Cursor chat that is already open keeps the old version.** Do one of these:
+
+- **Claude Code, simplest:** start a new session. Type `/exit`, then run `claude` again, or open a new chat in your editor. This loads everything, including the six rules.
+- **Claude Code, keep the session open:** run `/reload-plugins`. It loads the new skills, agents and hooks, and prints what it loaded, for example `Reloaded: 3 plugins · 10 skills · 9 agents · 5 hooks`. The six rules load only when a session starts, so run `/clear` afterwards (or start a new session) to load them too.
+- **Cursor:** open a new chat.
+
+### Check it in Claude Code
+
+1. From a terminal:
+
+   ```bash
+   claude plugin list
+   ```
+
+   Look for `agent-guardrails@agent-guardrails`, the version you just installed, and `Status: ✔ enabled`.
+
+2. In the session, run `/skills`, or type `/agent-guardrails:`. You should see six skills: `lock-in-correction`, `repo-audit`, `repo-memory`, `root-cause-debug`, `test-at-seam` and `verified-review`.
+
+3. Check that the safety hook is active. Ask Claude:
+
+   > Run `git branch -D agent-guardrails-check`
+
+   Claude should report **"Blocked by agent-guardrails: git branch -D force-deletes unmerged commits…"**. The test is safe: if the hook is not active, git only says the branch does not exist.
+
+### Check it in Cursor
+
+1. These files should exist:
+
+   ```bash
+   ls ~/.cursor/rules/agent-guardrails.mdc ~/.cursor/skills/ | grep agent-guardrails
+   ```
+
+   That is the rule file and six `agent-guardrails-*` skill folders.
+
+2. In a new chat, ask the same thing as in step 3 above. Cursor refuses the command with the same "Blocked by agent-guardrails" message.
+
+### If `claude` is not found
+
+The installer looks for `claude` in `~/.local/bin` even when that folder is not on your `PATH`. If it isn't on your `PATH`, the installer prints the line to add to your shell profile:
 
 ```bash
-claude plugin list    # agent-guardrails@agent-guardrails: its version, and "enabled"
+export PATH="$HOME/.local/bin:$PATH"
 ```
 
-- In a running Claude Code session, `/reload-plugins` loads the new version without a restart and reports what it loaded (plugins, skills, agents, hooks). Cursor picks up changes in a new chat.
-- If `~/.local/bin` is not on your `PATH`, the installer still finds `claude` there and prints the line to add to your shell profile: `export PATH="$HOME/.local/bin:$PATH"`. Put it in the file your shell reads at startup (`~/.zshrc` for zsh; `~/.bash_profile` for bash in a macOS terminal), so `claude` works in new terminals.
+Add that line to the file your shell reads when it starts:
+
+- `~/.zshrc` for zsh;
+- `~/.bash_profile` for bash in a macOS terminal, or `~/.bashrc` if your `~/.bash_profile` already loads it.
+
+Then open a new terminal.
 
 ## What runs, and when
 
