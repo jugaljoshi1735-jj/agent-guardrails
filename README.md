@@ -1,6 +1,6 @@
 # agent-guardrails
 
-Engineering guardrails for **Claude Code** and **Cursor**: rules, skills, hooks and an audit CLI that each cover one phase of a coding task. It installs alongside your own setup and never overwrites it.
+Engineering guardrails for **Claude Code** and **Cursor**: rules, skills and hooks that each cover one phase of a coding task. It installs alongside your own setup and never overwrites it.
 
 ## Install
 
@@ -17,7 +17,7 @@ git clone https://github.com/jugaljoshi1735-jj/agent-guardrails.git ~/.agent-gua
 bash ~/.agent-guardrails/scripts/install.sh     # --claude-only or --cursor-only to limit it
 ```
 
-Claude Code only, without the installer: `/plugin install agent-guardrails --marketplace jugaljoshi1735-jj/agent-guardrails`. This skips Cursor, the `agent-audit` command and the cleanup of rules left by older installs.
+Claude Code only, without the installer: `/plugin install agent-guardrails --marketplace jugaljoshi1735-jj/agent-guardrails`. This skips Cursor and the cleanup of rules left by older installs.
 
 **To update, run the same install command again.** Re-running is safe. It pulls the latest version (or says it couldn't, and uses the copy you have), upgrades the Claude Code plugin, and lists every file it touched:
 
@@ -44,7 +44,6 @@ In files you share with agent-guardrails, the lines it added or removed are show
 | **After a correction** | `lock-in-correction`: turns the mistake into a type check, lint rule or test so it can't recur | Skill | When you correct the agent, or it backtracks |
 | **Before the agent stops** | If there are uncommitted changes, runs the repo's `agent-check.sh`; a failure goes back to the agent for one retry | Hook | Automatically, in repos that have the script |
 | **Review and hand-off** | `verified-review`: cleanup, checks, a review by a *different* model, then a `## Proof of work` block | Skill + subagent | Before the agent says "done" |
-| **Repo health** | `agent-audit` CLI and `repo-audit` skill: score a repo's agent setup and gate it in CI | CLI + skill | When you ask, or in CI |
 | **Remembering** *(optional)* | `repo-memory`: verified, non-obvious repo lessons in `.agents/memory/lessons.md` | Skill | Only in repos that opt in |
 
 In Claude Code these come as the namespaced plugin `agent-guardrails@agent-guardrails` (skills are `/agent-guardrails:<name>`). In Cursor they are an always-on rule, `agent-guardrails-*` skills, a subagent and entries in `~/.cursor/hooks.json`.
@@ -63,7 +62,10 @@ The folder must already exist. This adds, without overwriting anything already t
 
 Commit the files. If `.gitignore` excludes `.claude/` or `.cursor/`, the installer prints the `git add -f` command to use: a `!` line in `.gitignore` cannot bring back a file inside an ignored folder.
 
-## Audit a repository
+<details>
+<summary><b>Audit a repository (preview: still changing)</b></summary>
+
+The `agent-audit` CLI and the `repo-audit` skill score a repository's agent setup and can gate it in CI.
 
 ```bash
 agent-audit .                                # report and 0–100 score: security, token cost, hooks, discipline
@@ -82,6 +84,8 @@ agent-audit --user                           # your own ~/.claude and ~/.cursor 
 - The installer links the CLI into `~/.local/bin` and tells you if that folder is not on your `PATH`. Until it is, run `~/.agent-guardrails/bin/agent-audit`.
 - [docs/best-practices-top-20.md](./docs/best-practices-top-20.md) explains the practices behind each check.
 
+</details>
+
 ## Use a different model family for reviews
 
 By default `verified-review` hands the diff to the `cross-reviewer` subagent on a different model tier (Opus ↔ Sonnet). To use another model family instead, set **one** of these:
@@ -99,7 +103,6 @@ If both are set, `AG_CROSS_REVIEW_CMD` wins. The command can also go in `~/.conf
 ## Safe with your existing setup
 
 - Never edits your `CLAUDE.md`, `settings.json`, rules or skills. Everything it adds is namespaced (`agent-guardrails:*` in Claude Code, `agent-guardrails-*` in Cursor).
-- `agent-audit --fix --apply` changes a settings file only to remove HIGH-risk `permissions.allow` rules, and backs it up first.
 - `~/.cursor/hooks.json` and a project's `.claude/settings.json` are merged: your entries stay, a timestamped backup is kept and its path printed, and a malformed file is left untouched.
 - The hooks allow an action by exiting quietly, so your own stricter hooks and `permissions.deny` rules still apply. To turn off one guard, set `AG_DISABLE_GIT_GUARD=1` or `AG_DISABLE_SECRET_GUARD=1`.
 - Install and upgrade never delete your files. In Claude Code the plugin loads the rules at session start; if an older install left the same rules in `~/.claude/rules/agent-guardrails.md`, that file is kept and only its duplicate text is cleared (a copy goes to `~/.claude/backups/agent-guardrails/`). The installer writes the rules there only when the `claude` CLI is unavailable.
