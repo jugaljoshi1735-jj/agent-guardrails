@@ -33,6 +33,15 @@ Claude Code only, without the installer: `/plugin install agent-guardrails --mar
 
 In files you share with agent-guardrails, the lines it added or removed are shown in full; your own values appear as `***`. A file that already existed is reported as Updated, with a backup, even when only our entries were added. Claude Code's own `claude plugin` command rewrites `~/.claude/settings.json`, so the installer copies that file first and reports any change the command made, naming keys whose hidden values changed. The installer never adds `deny` rules to your user settings; `--project` adds them to one repository. A run with nothing to do prints "Nothing changed".
 
+### Check the install
+
+```bash
+claude plugin list    # agent-guardrails@agent-guardrails: its version, and "enabled"
+```
+
+- In a running Claude Code session, `/reload-plugins` loads the new version without a restart and reports what it loaded (plugins, skills, agents, hooks). Cursor picks up changes in a new chat.
+- If `~/.local/bin` is not on your `PATH`, the installer still finds `claude` there and prints the line to add to your shell profile: `export PATH="$HOME/.local/bin:$PATH"`. Put it in the file your shell reads at startup (`~/.zshrc` for zsh; `~/.bash_profile` for bash in a macOS terminal), so `claude` works in new terminals.
+
 ## What runs, and when
 
 | Phase | What happens | Kind | Triggered |
@@ -81,7 +90,7 @@ agent-audit --user                           # your own ~/.claude and ~/.cursor 
 - A repository audit reads only the repository. `agent-audit --user` runs the security checks on your user-wide files instead: `~/.claude/settings.json` and `CLAUDE.md`, rules, hooks, and MCP servers in `~/.claude.json` and `~/.cursor`. It also checks that something user-wide (the plugin's hook, a `Read` deny rule or a Cursor `beforeReadFile` hook) keeps agents out of `.env`. It never changes these files and does not read repositories under your home folder.
 - Claude Code ignores `.claudeignore`, so the audit doesn't count it. Keep agents out of `.env` with `Read` deny rules (`--project .` adds them) or the plugin's hook.
 - `--external-tools` also runs `shellcheck`, `gitleaks` and Claude Code's own `claude plugin validate` (for each `.claude-plugin/` manifest) and `claude doctor`, if they are installed. Validator errors and warnings become findings; `claude doctor` checks your machine rather than the repository, so its warnings are listed but not scored. If a tool cannot finish, the report says so, and `--fail-on` or `--min-score` fails rather than passing silently.
-- The installer links the CLI into `~/.local/bin` and tells you if that folder is not on your `PATH`. Until it is, run `~/.agent-guardrails/bin/agent-audit`.
+- The installer links the CLI into `~/.local/bin` and tells you if that folder is not on your `PATH`. Until it is, run `~/.agent-guardrails/bin/agent-audit`. `agent-audit --version` shows the installed version.
 - [docs/best-practices-top-20.md](./docs/best-practices-top-20.md) explains the practices behind each check.
 
 **How this relates to each tool's own checks.** The audit does not repeat them; its Next steps point to the ones for the tools it finds.
