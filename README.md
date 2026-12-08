@@ -80,9 +80,20 @@ agent-audit --user                           # your own ~/.claude and ~/.cursor 
 - The report ends with **Next steps**: the commands to run, and what is left to review by hand.
 - A repository audit reads only the repository. `agent-audit --user` runs the security checks on your user-wide files instead: `~/.claude/settings.json` and `CLAUDE.md`, rules, hooks, and MCP servers in `~/.claude.json` and `~/.cursor`. It also checks that something user-wide (the plugin's hook, a `Read` deny rule or a Cursor `beforeReadFile` hook) keeps agents out of `.env`. It never changes these files and does not read repositories under your home folder.
 - Claude Code ignores `.claudeignore`, so the audit doesn't count it. Keep agents out of `.env` with `Read` deny rules (`--project .` adds them) or the plugin's hook.
-- `--external-tools` also runs `shellcheck` and `gitleaks` if they are installed. If either cannot finish, the report says so, and `--fail-on` or `--min-score` fails rather than passing silently.
+- `--external-tools` also runs `shellcheck`, `gitleaks` and Claude Code's own `claude plugin validate` (for each `.claude-plugin/` manifest) and `claude doctor`, if they are installed. Validator errors and warnings become findings; `claude doctor` checks your machine rather than the repository, so its warnings are listed but not scored. If a tool cannot finish, the report says so, and `--fail-on` or `--min-score` fails rather than passing silently.
 - The installer links the CLI into `~/.local/bin` and tells you if that folder is not on your `PATH`. Until it is, run `~/.agent-guardrails/bin/agent-audit`.
 - [docs/best-practices-top-20.md](./docs/best-practices-top-20.md) explains the practices behind each check.
+
+**How this relates to each tool's own checks.** The audit does not repeat them; its Next steps point to the ones for the tools it finds.
+
+| Tool | Its own check | What it covers |
+| :--- | :--- | :--- |
+| Claude Code | `/doctor`, `/doctor prompt-audit`, `claude doctor`, `claude plugin validate` | Install and settings health, context cost of extensions, and (prompt-audit) a model's review of your instruction files for stale or contradicting guidance |
+| Codex | `codex doctor`, `/debug-config` | Install, config, auth, and which config layer set a value |
+| Gemini CLI | `/memory list` | Which `GEMINI.md` files load |
+| Copilot CLI | `copilot instruction list` | Which instruction files it merges |
+
+`agent-audit` covers what those don't: one deterministic report across tools that can gate CI, with security checks on permissions, secrets, hooks and MCP servers.
 
 </details>
 

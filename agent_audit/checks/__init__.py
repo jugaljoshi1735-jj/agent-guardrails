@@ -5,7 +5,7 @@ from agent_audit.checks.hooks_config import check_hooks_and_config, check_json_s
 from agent_audit.checks.security import check_security
 from agent_audit.checks.token_efficiency import check_token_efficiency
 from agent_audit.discovery import discover_repository, discover_user_scope
-from agent_audit.integrations import run_optional_external_scanners
+from agent_audit.integrations import ExternalResults, run_optional_external_scanners, run_user_scope_tools
 from agent_audit.models import AuditResult, TokenBreakdown
 from agent_audit.scoring import compute_scores
 
@@ -18,11 +18,8 @@ def run_audit(repo_root: str, enable_external_tools: bool = False) -> AuditResul
     eng_findings = check_engineering_discipline(inv)
 
     findings = [*sec_findings, *tok_findings, *cfg_findings, *eng_findings]
-    ext_tools: list[str] = []
-    ext_failed: list[tuple[str, str]] = []
-    if enable_external_tools:
-        ext_findings, ext_tools, ext_failed = run_optional_external_scanners(inv)
-        findings.extend(ext_findings)
+    ext = run_optional_external_scanners(inv) if enable_external_tools else ExternalResults([], [], [], [])
+    findings.extend(ext.findings)
 
     cat_scores, overall, grade = compute_scores(findings)
     return AuditResult(
@@ -34,15 +31,18 @@ def run_audit(repo_root: str, enable_external_tools: bool = False) -> AuditResul
         category_scores=cat_scores,
         overall_score=overall,
         grade=grade,
-        external_tools_run=ext_tools,
-        external_tools_failed=ext_failed,
+        external_tools_run=ext.executed,
+        external_tools_failed=ext.failed,
+        provider_notes=ext.notes,
     )
 
 
-def run_user_audit(home: str) -> AuditResult:
+def run_user_audit(home: str, enable_external_tools: bool = False) -> AuditResult:
     """Security checks on the user-wide agent files under `home`; read-only, and it never offers fixes."""
     inv = discover_user_scope(home)
     findings = [*check_security(inv), *check_json_syntax(inv)[0]]
+    ext = run_user_scope_tools(inv) if enable_external_tools else ExternalResults([], [], [], [])
+    findings.extend(ext.findings)
     cat_scores, overall, grade = compute_scores(findings)
     return AuditResult(
         repo_root=inv.repo_root,
@@ -53,5 +53,8 @@ def run_user_audit(home: str) -> AuditResult:
         category_scores=cat_scores,
         overall_score=overall,
         grade=grade,
+        external_tools_run=ext.executed,
+        external_tools_failed=ext.failed,
+        provider_notes=ext.notes,
         scope="user",
     )

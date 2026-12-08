@@ -80,8 +80,10 @@ def render_markdown(result: AuditResult) -> str:
     lines.extend(["", "## 3. Diagnostic Findings", ""])
     if not result.findings:
         lines.append("No issues detected across security, token efficiency, hooks, or engineering discipline.")
+        lines.extend(_render_doctor_notes(result))
     else:
         lines.extend(_render_findings(result))
+        lines.extend(_render_doctor_notes(result))
         lines.extend(render_next_steps(result, section=4))
 
     return "\n".join(lines).rstrip() + "\n"
@@ -101,14 +103,17 @@ def _render_user_markdown(result: AuditResult) -> str:
         f"- **Agent tools found:** {tools}",
         f"- **Files read:** `{result.discovered_files_count}`",
         f"- **Findings:** {counts}",
+        *([f"- **External tools:** {external_scanner_summary(result)}"] if result.external_tools_run or result.external_tools_failed else []),
         "",
         "## 1. Diagnostic Findings",
         "",
     ]
     if not result.findings:
         lines.append("No issues detected in your user-wide agent settings.")
+        lines.extend(_render_doctor_notes(result))
     else:
         lines.extend(_render_findings(result))
+        lines.extend(_render_doctor_notes(result))
         lines.extend(render_next_steps(result, section=2))
     return "\n".join(lines).rstrip() + "\n"
 
@@ -165,6 +170,18 @@ def _render_block(idx: int, block: list[Finding]) -> list[str]:
         "| ---: | " + " | ".join(":---" for _ in g.columns) + " |",
     ]
     lines.extend(f"| {x.line or ''} | " + " | ".join(_cell(c) for c in x.row) + " |" for x in block)
+    lines.append("")
+    return lines
+
+
+def _render_doctor_notes(result: AuditResult) -> list[str]:
+    if "claude doctor" not in result.external_tools_run:
+        return []
+    lines = ["", "### Reported by `claude doctor` (this machine's Claude Code install; not scored)", ""]
+    if result.provider_notes:
+        lines.extend(f"- {hide_home(note)}" for note in result.provider_notes)
+    else:
+        lines.append("No issues found.")
     lines.append("")
     return lines
 
@@ -250,7 +267,45 @@ def render_next_steps(result: AuditResult, section: int) -> list[str]:
     if manual:
         listed = ", ".join(f"{rid} ×{n}" if n > 1 else rid for rid, n in sorted(manual.items()))
         steps.append(f"Review by hand: {listed}.")
+    steps.extend(_provider_step(result))
     return _numbered_steps(steps, section)
+
+
+# Each tool's own check commands, worded from its docs. agent-audit points to them instead of repeating
+# their checks, several of which (such as `/doctor prompt-audit`) need the model to judge the text.
+PROVIDER_CHECKS = (
+    (
+        "Claude Code",
+        "Claude Code: `/doctor` in a session checks your setup; `/doctor prompt-audit` (2.1.283 or later) has Claude "
+        "review your instruction files for outdated guidance, references to files or commands that don't exist, "
+        "and files that contradict each other",
+        "https://code.claude.com/docs/en/memory#audit-your-instruction-files",
+    ),
+    (
+        "OpenAI Codex / Universal AGENTS.md",
+        "Codex: `codex doctor` checks its install, config and auth; `/debug-config` in a session shows which config "
+        "layer set each value",
+        "https://developers.openai.com/codex/cli/slash-commands",
+    ),
+    (
+        "Gemini CLI / Antigravity",
+        "Gemini CLI: `/memory list` in a session lists the `GEMINI.md` files it loads",
+        "https://geminicli.com/docs/reference/commands",
+    ),
+    (
+        "GitHub Copilot",
+        "GitHub Copilot CLI: `copilot instruction list` lists the instruction files it finds for this folder",
+        "https://docs.github.com/en/copilot/reference/cli-command-reference",
+    ),
+)
+
+
+def _provider_step(result: AuditResult) -> list[str]:
+    found = [(text, url) for eco, text, url in PROVIDER_CHECKS if eco in result.ecosystems_detected]
+    if not found:
+        return []
+    bullets = "".join(f"\n   - {text} ([docs]({url}))." for text, url in found)
+    return [f"Check with each tool's own commands, which this audit does not repeat:{bullets}"]
 
 
 def _numbered_steps(steps: list[str], section: int) -> list[str]:
@@ -273,6 +328,7 @@ def _render_user_next_steps(result: AuditResult, section: int) -> list[str]:
     if manual:
         listed = ", ".join(f"{rid} ×{n}" if n > 1 else rid for rid, n in sorted(manual.items()))
         steps.append(f"Edit by hand (`--user` never changes your files): {listed}.")
+    steps.extend(_provider_step(result))
     return _numbered_steps(steps, section)
 
 
@@ -294,6 +350,7 @@ def render_json(result: AuditResult) -> str:
         "discovered_files_count": result.discovered_files_count,
         "external_tools_run": result.external_tools_run,
         "external_tools_failed": [{"tool": name, "reason": reason} for name, reason in result.external_tools_failed],
+        "provider_notes": [{"tool": "claude doctor", "message": hide_home(note)} for note in result.provider_notes],
         "category_scores": {k.value: v for k, v in result.category_scores.items()},
         "token_breakdown": asdict(result.token_breakdown),
         "findings": [

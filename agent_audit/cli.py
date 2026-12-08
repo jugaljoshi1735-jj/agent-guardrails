@@ -53,7 +53,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--external-tools",
         action="store_true",
-        help="Also run installed external OSS scanners (shellcheck, gitleaks) when available on PATH",
+        help="Also run the scanners and agent CLIs found on PATH: shellcheck, gitleaks, and Claude Code's own `claude plugin validate` and `claude doctor`",
     )
     parser.add_argument(
         "--fix",
@@ -88,7 +88,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.fix:
             sys.stderr.write("Error: --user is read-only; edit the files it names yourself.\n")
             return 2
-        result = run_user_audit(os.path.expanduser("~"))
+        result = run_user_audit(os.path.expanduser("~"), enable_external_tools=args.external_tools)
         return _emit(args, result)
 
     repo_root = os.path.abspath(args.repo or ".")

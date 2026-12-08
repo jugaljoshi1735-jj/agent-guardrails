@@ -705,7 +705,7 @@ class AgentAuditSuiteTests(unittest.TestCase):
             self._write(fake_bin, "gitleaks", "#!/bin/sh\necho 'fatal: bad flag' >&2\nexit 126\n", executable=True)
             self._write(fake_bin, "shellcheck", "#!/bin/sh\necho 'not json'\nexit 3\n", executable=True)
 
-            with mock.patch.dict(os.environ, {"PATH": f"{fake_bin}:{os.environ.get('PATH', '')}"}):
+            with mock.patch.dict(os.environ, {"PATH": f"{fake_bin}:/usr/bin:/bin"}):
                 result = run_audit(tmp, enable_external_tools=True)
                 code_fail_on, out, err = self._run_cli([tmp, "--external-tools", "--fail-on", "critical"])
                 code_min_score, _, _ = self._run_cli([tmp, "--external-tools", "--min-score", "80"])
@@ -741,7 +741,7 @@ class AgentAuditSuiteTests(unittest.TestCase):
                 executable=True,
             )
 
-            with mock.patch.dict(os.environ, {"PATH": f"{fake_bin}:{os.environ.get('PATH', '')}"}):
+            with mock.patch.dict(os.environ, {"PATH": f"{fake_bin}:/usr/bin:/bin"}):
                 result = run_audit(tmp, enable_external_tools=True)
 
             self.assertEqual(result.external_tools_run, [])
@@ -750,9 +750,140 @@ class AgentAuditSuiteTests(unittest.TestCase):
             # Non-list or list-of-non-dict JSON payloads must raise ScannerError cleanly rather than TypeError/AttributeError
             for bad_json in ("{}", "[1]"):
                 self._write(fake_bin, "shellcheck", f"#!/bin/sh\necho '{bad_json}'\nexit 0\n", executable=True)
-                with mock.patch.dict(os.environ, {"PATH": f"{fake_bin}:{os.environ.get('PATH', '')}"}):
+                with mock.patch.dict(os.environ, {"PATH": f"{fake_bin}:/usr/bin:/bin"}):
                     result_bad = run_audit(tmp, enable_external_tools=True)
                 self.assertIn("shellcheck", [name for name, _ in result_bad.external_tools_failed])
+
+    def _fake_claude(self, fake_bin: str, validate: dict | None, validate_code: int, doctor: str) -> str:
+        """A `claude` stub: `plugin validate` prints `validate` as JSON, `doctor` prints `doctor`; each call is logged."""
+        calls = os.path.join(fake_bin, "calls.log")
+        self._write(fake_bin, "validate.json", json.dumps(validate) if validate is not None else "not json")
+        self._write(fake_bin, "doctor.txt", doctor)
+        self._write(
+            fake_bin,
+            "claude",
+            "#!/bin/sh\n"
+            f"echo \"$PWD|$*\" >> '{calls}'\n"
+            "case \"$1\" in\n"
+            f"  plugin) cat '{fake_bin}/validate.json'; exit {validate_code} ;;\n"
+            f"  doctor) cat '{fake_bin}/doctor.txt'; exit 0 ;;\n"
+            "esac\nexit 64\n",
+            executable=True,
+        )
+        return calls
+
+    def test_claude_code_own_checks_run_only_with_external_tools_and_report_their_source(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as fake_bin, tempfile.TemporaryDirectory() as home:
+            tmp = os.path.realpath(tmp)
+            self._write(tmp, "CLAUDE.md", "# Guide\nRun `pytest -q` and `verified-review`.\n")
+            manifest = self._write(tmp, "plug/.claude-plugin/plugin.json", '{"name": "Bad Name"}\n')
+            skill = self._write(tmp, "plug/skills/a/SKILL.md", "no frontmatter\n")
+            validate = {
+                "success": False,
+                "manifest": {"file": manifest, "type": "plugin", "warnings": [],
+                             "errors": [{"path": "name", "message": "Plugin name cannot contain spaces.", "code": None}]},
+                "contents": [{"file": os.path.relpath(skill, tmp), "type": "skill", "errors": [],
+                              "warnings": [{"path": "frontmatter", "message": "No frontmatter block found.", "code": None}]}],
+                "directory": {"findings": [{"code": "LICENSE_MISSING", "severity": "error", "message": "catalog only"}]},
+            }
+            doctor = (
+                "Claude Code doctor\n\nRunning: native\n\n2 warnings found\n"
+                f"- Native installation exists but {home}/.local/bin is not in your PATH\n"
+                "  Fix: Run: echo 'export PATH=...' >> ~/.bash_profile\n\n"
+                "- Settings file has an unknown key\n\nFor a full setup checkup, run /doctor.\n"
+            )
+            calls = self._fake_claude(fake_bin, validate, 1, doctor)
+            env = {"PATH": f"{fake_bin}:/usr/bin:/bin", "HOME": home}
+
+            with mock.patch.dict(os.environ, env):
+                plain = run_audit(tmp)
+                self.assertFalse(os.path.exists(calls), "nothing may run without --external-tools")
+                result = run_audit(tmp, enable_external_tools=True)
+                markdown = render_markdown(result)
+                _, json_out, _ = self._run_cli([tmp, "--external-tools", "--format", "json"])
+
+            self.assertEqual(result.external_tools_run, ["claude plugin validate", "claude doctor"])
+            ext = sorted((f.severity, f.file_path, f.title) for f in result.findings if f.rule_id == "EXT-CLAUDE-PLUGIN")
+            self.assertEqual(
+                ext,
+                sorted([
+                    (Severity.MEDIUM, "plug/.claude-plugin/plugin.json", "`claude plugin validate` reports an error at `name`"),
+                    (Severity.LOW, "plug/skills/a/SKILL.md", "`claude plugin validate` reports a warning at `frontmatter`"),
+                ]),
+            )
+            self.assertNotIn("catalog only", markdown, "plugin-directory submission checks are not load errors")
+            # Doctor checks the machine, not the repository: listed, never scored.
+            self.assertEqual(len(result.provider_notes), 2)
+            self.assertEqual(result.provider_notes[1], "Settings file has an unknown key")
+            self.assertIn("### Reported by `claude doctor`", markdown)
+            self.assertIn("~/.local/bin is not in your PATH (Fix: Run:", markdown)
+            self.assertNotIn(home, markdown)
+            self.assertNotIn(home, json_out)
+            self.assertEqual(json.loads(json_out)["provider_notes"][0]["tool"], "claude doctor")
+            with open(calls, encoding="utf-8") as f:
+                logged = f.read().splitlines()
+            self.assertIn(f"{tmp}|doctor", logged, "claude doctor must run from the audited repository")
+
+            self._fake_claude(fake_bin, {"success": True, "manifest": {"errors": [], "warnings": []}, "contents": []}, 0, doctor)
+            with mock.patch.dict(os.environ, env):
+                clean_validate = run_audit(tmp, enable_external_tools=True)
+            self.assertEqual(clean_validate.overall_score, plain.overall_score)
+
+    def test_claude_checks_that_fail_or_print_unknown_text_are_never_read_as_clean(self) -> None:
+        from agent_audit.integrations import DOCTOR_UNREAD
+
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as fake_bin:
+            self._write(tmp, "CLAUDE.md", "# Guide\nRun `pytest -q`.\n")
+            self._write(tmp, ".claude-plugin/marketplace.json", '{"name": "m"}\n')
+            env = {"PATH": f"{fake_bin}:/usr/bin:/bin"}
+            cases = (
+                (None, 0, "No installation issues found.\n"),
+                ({"success": False}, 2, "Claude Code doctor\nsomething new\n"),
+                ({"success": False}, 1, "1 warning found\nSomething in a new layout\n"),
+            )
+            for validate, code, doctor in cases:
+                self._fake_claude(fake_bin, validate, code, doctor)
+                with mock.patch.dict(os.environ, env):
+                    result = run_audit(tmp, enable_external_tools=True)
+                    gate, _, _ = self._run_cli([tmp, "--external-tools", "--fail-on", "critical"])
+                self.assertIn("claude plugin validate", [name for name, _ in result.external_tools_failed])
+                self.assertEqual(gate, 1, "a check that did not finish must fail the CI gate")
+                self.assertIn("claude doctor", result.external_tools_run)
+                if doctor.startswith("No installation"):
+                    self.assertEqual(result.provider_notes, [])
+                    self.assertIn("No issues found.", render_markdown(result))
+                else:
+                    self.assertEqual(result.provider_notes, [DOCTOR_UNREAD])
+
+    def test_next_steps_name_each_detected_tools_own_check_commands(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            self._write(tmp, "CLAUDE.md", "# Guide\n")
+            claude_only = render_markdown(run_audit(tmp))
+            self._write(tmp, "AGENTS.md", "# Guide\n")
+            self._write(tmp, "GEMINI.md", "# Guide\n")
+            self._write(tmp, ".github/copilot-instructions.md", "# Guide\n")
+            all_tools = render_markdown(run_audit(tmp))
+        self.assertIn("`/doctor prompt-audit`", claude_only)
+        self.assertNotIn("`codex doctor`", claude_only)
+        for command in ("`/doctor prompt-audit`", "`codex doctor`", "`/memory list`", "`copilot instruction list`"):
+            self.assertIn(command, all_tools)
+
+    def test_user_scope_runs_claude_doctor_from_the_home_folder(self) -> None:
+        from agent_audit.checks import run_user_audit
+
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as fake_bin:
+            home = os.path.realpath(home)
+            self._write(home, ".claude/settings.json", '{"enabledPlugins": {"agent-guardrails@x": true}}\n')
+            calls = self._fake_claude(fake_bin, None, 0, "No installation issues found.\n")
+            with mock.patch.dict(os.environ, {"PATH": f"{fake_bin}:/usr/bin:/bin", "HOME": home}):
+                quiet = run_user_audit(home)
+                self.assertFalse(os.path.exists(calls))
+                result = run_user_audit(home, enable_external_tools=True)
+            with open(calls, encoding="utf-8") as f:
+                self.assertEqual(f.read().splitlines(), [f"{home}|doctor"], "--user runs claude doctor from the home folder")
+            self.assertEqual(result.external_tools_run, ["claude doctor"])
+            self.assertEqual(quiet.external_tools_run, [])
+            self.assertIn("External tools:** claude doctor (ran)", render_markdown(result))
 
     def test_each_rule_id_has_one_meaning_in_sarif(self) -> None:
         from agent_audit.report import render_sarif
