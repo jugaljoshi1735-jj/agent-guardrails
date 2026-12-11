@@ -9,7 +9,7 @@ Chat corrections disappear when the session ends. Whenever the user steers you a
 
 ## Steps
 
-1. **Formulate the invariant.** Write one crisp sentence: `"In <scope>, always/never <X>, because <reason>."` If scope is ambiguous, ask one quick question. Skip the remaining steps only if the user explicitly states this was a one-time throwaway preference.
+1. **Formulate the invariant.** Write one crisp sentence: `"In <scope>, always/never <X>, because <reason>."` If scope is ambiguous, ask one quick question. If the correction is a one-off preference about this change rather than a mistake someone could repeat, skip the remaining steps and say so in one line.
 
 2. **Fix the implementation** so the code cleanly obeys the invariant (and strip any leftover dead code from the wrong turn).
 

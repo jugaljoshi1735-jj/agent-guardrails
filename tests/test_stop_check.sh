@@ -152,6 +152,18 @@ else
   failures=$((failures + 1))
 fi
 
+printf '| payments | BASE_RULE_ROW | why |\n' > REVIEW.md
+git add REVIEW.md && git commit -qm "review rules"
+printf '| payments | WORKING_COPY_ROW | why |\n' > REVIEW.md
+out=$(HOME="$FAKE_HOME" AG_CROSS_REVIEW_CMD='sed -n "/=== Review rules/,/=== Requirement/p"' bash "$cross_review" HEAD "verify review rules" 2>&1)
+if [[ "$out" == *"BASE_RULE_ROW"* ]] && [[ "$out" != *"WORKING_COPY_ROW"* ]]; then
+  echo "ok   cross-model-review.sh gives the reviewer REVIEW.md as of the base ref"
+else
+  echo "FAIL cross-model-review.sh REVIEW.md from base: $out"
+  failures=$((failures + 1))
+fi
+git checkout -q -- REVIEW.md
+
 # Template agent-check.sh succeeds even when optional ruff/pytest binaries are absent
 touch pyproject.toml
 out=$(PATH=/usr/bin:/bin bash "$template_check" 2>&1)

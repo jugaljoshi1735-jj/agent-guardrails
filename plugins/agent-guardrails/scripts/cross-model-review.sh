@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Helper for true cross-family model review (local Ollama models, Gemini CLI, Claude CLI, or Codex CLI).
+# Helper for an external review by a model the user configures (a local Ollama model, Gemini CLI, Claude CLI, or Codex CLI).
 # Security rule: Only executes an external/local reviewer explicitly configured by the user via
 # AG_CROSS_REVIEW_CMD, ~/.config/agent-guardrails/reviewer-cmd, or AG_OLLAMA_REVIEW_MODEL (repo-local
 # reviewer-cmd requires AG_ALLOW_REPO_REVIEWER_CMD=1 so untrusted repos cannot run arbitrary commands).
@@ -28,6 +28,12 @@ if [ -z "$reviewer_cmd" ] && [ "${AG_ALLOW_REPO_REVIEWER_CMD:-0}" = "1" ]; then
 fi
 
 build_diff() {
+  # Rules are read as of the base ref, so a change cannot edit the rules that judge it.
+  if git rev-parse --verify "${base_ref}" >/dev/null 2>&1 && git cat-file -e "${base_ref}:REVIEW.md" 2>/dev/null; then
+    echo "=== Review rules (REVIEW.md at ${base_ref}; apply the rows this diff matches) ==="
+    git show "${base_ref}:REVIEW.md"
+    echo ""
+  fi
   echo "=== Requirement ==="
   echo "$requirement"
   echo ""
@@ -57,7 +63,7 @@ build_diff() {
   done < <(git ls-files --others --exclude-standard 2>/dev/null || true)
 }
 
-prompt_header="You are an independent adversarial code reviewer running on a different model family from the author.
+prompt_header="You are an independent adversarial code reviewer auditing a change you did not write.
 Audit this diff strictly for:
 1. Bugs, race conditions, and missed edge cases
 2. Security or data-leakage issues

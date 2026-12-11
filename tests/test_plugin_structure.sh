@@ -107,5 +107,22 @@ for root, dirs, files in os.walk("."):
                 f"{fpath} uses Python 3.10+ '| None' type union without 'from __future__ import annotations' (breaks macOS system Python 3.9)"
             )
 
-print("ok   all manifests, frontmatter, executable bits, Python 3.9 compatibility, and vendor-neutral checks valid")
+README_MAX_WORDS = 350
+README_MAX_SECTIONS = 6
+with open("README.md", encoding="utf-8") as f:
+    readme = f.read()
+visible = re.sub(r"<details>.*?</details>", "", readme, flags=re.S)
+prose = re.sub(r"```.*?```", "", visible, flags=re.S)
+words = len(re.findall(r"[A-Za-z0-9`'/.-]+", prose))
+sections = re.split(r"^## ", visible, flags=re.M)[1:]
+skim_help = "Keep the README skimmable in 20 seconds: move detail into a collapsed <details> block."
+assert words <= README_MAX_WORDS, f"README shows {words} words outside <details> (limit {README_MAX_WORDS}). {skim_help}"
+assert len(sections) <= README_MAX_SECTIONS, f"README shows {len(sections)} '##' sections (limit {README_MAX_SECTIONS}). {skim_help}"
+for sec in sections:
+    title = sec.splitlines()[0]
+    assert "```" in sec or re.search(r"^\|", sec, flags=re.M), (
+        f"README section '## {title}' has no command block or table; lead each section with the command. {skim_help}"
+    )
+
+print("ok   all manifests, frontmatter, executable bits, Python 3.9 compatibility, vendor-neutral checks and skimmable README valid")
 PY

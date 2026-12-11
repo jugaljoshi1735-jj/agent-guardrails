@@ -278,7 +278,8 @@ PROVIDER_CHECKS = (
         "Claude Code",
         "Claude Code: `/doctor` in a session checks your setup; `/doctor prompt-audit` (2.1.283 or later) has Claude "
         "review your instruction files for outdated guidance, references to files or commands that don't exist, "
-        "and files that contradict each other",
+        "and files that contradict each other; if the project calls the Claude API itself, `/claude-api prompt-audit` "
+        "and `/claude-api harness-audit` (2.1.335 or later) review its prompts and agent loop",
         "https://code.claude.com/docs/en/memory#audit-your-instruction-files",
     ),
     (

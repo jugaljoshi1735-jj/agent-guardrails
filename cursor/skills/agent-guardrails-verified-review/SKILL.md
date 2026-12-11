@@ -1,11 +1,11 @@
 ---
 name: agent-guardrails-verified-review
-description: "Use before declaring any code change complete or when asked for a code review. Strips stale comments, removes duplicate patterns, runs checks, executes a cross-model code review, and outputs Proof of Work."
+description: "Use before declaring a risky code change complete (auth, money, data deletion or migrations, public APIs or schemas, concurrency, large diffs) or when asked for a code review. Strips stale comments, removes duplicate patterns, runs checks, gets a review from a different model, and outputs Proof of Work."
 ---
 
 # Verified review
 
-Execute this workflow before calling any code change done. You may skip Step 3 (cross-model review) *only* for non-behavioural doc typos, and you must state that it was skipped in Proof of Work.
+Use this workflow for risky changes (auth or permissions, payments or money, deleting data or migrations, public API or schema changes, concurrency, or a diff over about 300 lines) and whenever the user asks for a review. Routine changes still run the Step 2 checks and report their results, without the second-model review: a second reviewer on routine work adds cost without finding more.
 
 If the user asked purely for a **read-only review** (no edits requested), do not modify files: report comment, duplication, and correctness issues as findings and omit mutating steps.
 
@@ -30,17 +30,17 @@ Execute the repository's formatter, linter, type-checker, and test suite (plus `
 
 The review must run with fresh context on a **different model** from the author model:
 
-1. **Try configured cross-family model first (local Ollama / Gemini / Claude / Codex CLI):**
+1. **Try a configured external reviewer first (a local Ollama model or a user-configured CLI):**
    Run:
    ```bash
    bash ~/.cursor/hooks/agent-guardrails/cross-model-review.sh "<base-ref>" "<concise requirement summary>"
    ```
-   - If exit code is `0`, parse its findings as your independent cross-family review.
+   - If exit code is `0`, use its findings as the independent review and record the reviewer model it reports. If that is the model you are running on, it is not a cross-model review: continue to step 2.
    - Never pipe proprietary repository code to an external service that the user/org has not configured.
 
-2. **Fallback to isolated read-only subagent (`exit 78` / not configured):**
+2. **Otherwise, an isolated read-only subagent (`exit 78` / not configured):**
    - Delegate to the `agent-guardrails-cross-reviewer` subagent with fresh context, selecting a distinct model from your current author model when available.
-   - Pass only: (a) the user requirement, (b) the git base ref to diff against, and (c) how to run tests. Do **not** pass your implementation rationale or bias the reviewer into assuming the code is right.
+   - Pass only: (a) the user requirement, (b) the git base ref to diff against, (c) how to run tests, and (d) whether the repository has a `REVIEW.md`. Do **not** pass your implementation rationale or bias the reviewer into assuming the code is right.
    - If no distinct second model can be invoked, explicitly record `Independent review: NOT DONE (no second model available)`—never disguise self-review as cross-model review.
 
 ## 4. Resolve findings deterministically

@@ -864,6 +864,7 @@ class AgentAuditSuiteTests(unittest.TestCase):
             self._write(tmp, ".github/copilot-instructions.md", "# Guide\n")
             all_tools = render_markdown(run_audit(tmp))
         self.assertIn("`/doctor prompt-audit`", claude_only)
+        self.assertIn("`/claude-api harness-audit`", claude_only)
         self.assertNotIn("`codex doctor`", claude_only)
         for command in ("`/doctor prompt-audit`", "`codex doctor`", "`/memory list`", "`copilot instruction list`"):
             self.assertIn(command, all_tools)

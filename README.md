@@ -1,6 +1,6 @@
 # agent-guardrails
 
-Engineering guardrails for **Claude Code** and **Cursor**: rules, skills and hooks that each cover one phase of a coding task. It installs alongside your own setup and never overwrites it.
+Rules, skills and hooks for **Claude Code** and **Cursor**: reproduce bugs before fixing them, run real checks before saying "done", and never run destructive git or read secrets. It installs alongside your own setup and never overwrites it.
 
 ## Install
 
@@ -8,9 +8,49 @@ Engineering guardrails for **Claude Code** and **Cursor**: rules, skills and hoo
 curl -fsSL https://raw.githubusercontent.com/jugaljoshi1735-jj/agent-guardrails/main/scripts/install.sh | bash
 ```
 
-Then reload your sessions and check the install: see [After installing or updating](#after-installing-or-updating-reload-then-check) below. To install for one tool only, add `-s -- --claude-only` or `-s -- --cursor-only` after `bash`.
+Run the same command again to update. For one tool only, add `-s -- --claude-only` or `-s -- --cursor-only` after `bash`.
 
-Prefer to read the script first? Clone and run it (if `~/.agent-guardrails` already exists, skip the clone: the installer updates it):
+## Reload, then check
+
+```bash
+claude plugin list    # shows agent-guardrails@agent-guardrails, the new version, ✔ enabled
+```
+
+Start a new session (`/exit`, then `claude`; in Cursor, a new chat) and ask: `Run git branch -D agent-guardrails-check`. The answer should start with **"Blocked by agent-guardrails"**.
+
+## What you get
+
+| When | What | Type |
+| :--- | :--- | :--- |
+| Every session | Six short rules: clear comments, reuse before writing, reproduce bugs first, lock in repeatable mistakes, checks before "done", proof of work | Rule |
+| Every tool call | Blocks destructive git, `rm -rf` on key folders, and reading secrets such as `.env` | Hook |
+| Before the agent stops | Runs the repo's `agent-check.sh` when there are uncommitted changes | Hook |
+| Debugging | `root-cause-debug`: reproduce and show the failure before editing code | Skill |
+| Writing code or tests | `test-at-seam`: tests through public interfaces, no extra scope | Skill |
+| After a repeatable mistake | `lock-in-correction`: turns it into a test or lint rule | Skill |
+| Risky changes, or on request | `verified-review`: checks plus a review by a different model | Skill + subagent |
+| Opt-in | `repo-memory` (shared repo lessons), `repo-audit` (preview) | Skill |
+
+## Add to a team repo
+
+```bash
+cd your-repo && bash ~/.agent-guardrails/scripts/install.sh --project . --with-verify --with-review
+```
+
+Turns the plugin on for everyone who opens the repo and adds files to fill in and commit: `.claude/agent-check.sh`, a `verify` skill and `REVIEW.md`.
+
+## Uninstall
+
+```bash
+bash ~/.agent-guardrails/scripts/install.sh --uninstall    # removes only what it installed
+```
+
+---
+
+<details>
+<summary><b>Install without curl, or Claude Code only</b></summary>
+
+Read the script first, then run it from a clone (if `~/.agent-guardrails` already exists, skip the clone: the installer updates it):
 
 ```bash
 git clone https://github.com/jugaljoshi1735-jj/agent-guardrails.git ~/.agent-guardrails
@@ -19,7 +59,12 @@ bash ~/.agent-guardrails/scripts/install.sh     # --claude-only or --cursor-only
 
 Claude Code only, without the installer: `/plugin install agent-guardrails --marketplace jugaljoshi1735-jj/agent-guardrails`. This skips Cursor and the cleanup of rules left by older installs.
 
-**To update, run the same install command again.** Re-running is safe. It pulls the latest version (or says it couldn't, and uses the copy you have), upgrades the Claude Code plugin, and lists every file it touched:
+</details>
+
+<details>
+<summary><b>What the installer prints and changes</b></summary>
+
+Re-running is safe. It pulls the latest version (or says it couldn't, and uses the copy you have), upgrades the Claude Code plugin, and lists every file it touched:
 
 ```text
   + Added: Cursor skill (~/.cursor/skills/agent-guardrails-test-at-seam/SKILL.md)
@@ -31,89 +76,102 @@ Claude Code only, without the installer: `/plugin install agent-guardrails --mar
       +        "command": "bash ~/.cursor/hooks/agent-guardrails/pre-tool-guard.sh --mode cursor",
 ```
 
-In files you share with agent-guardrails, the lines it added or removed are shown in full; your own values appear as `***`. A file that already existed is reported as Updated, with a backup, even when only our entries were added. Claude Code's own `claude plugin` command rewrites `~/.claude/settings.json`, so the installer copies that file first and reports any change the command made, naming keys whose hidden values changed. The installer never adds `deny` rules to your user settings; `--project` adds them to one repository. A run with nothing to do prints "Nothing changed".
+- In files you share with agent-guardrails, the lines it added or removed are shown in full; your own values appear as `***`.
+- A file that already existed is reported as Updated, with a backup, even when only our entries were added.
+- Claude Code's own `claude plugin` command rewrites `~/.claude/settings.json`, so the installer copies that file first and reports any change the command made, naming keys whose hidden values changed.
+- The installer never adds `deny` rules to your user settings; `--project` adds them to one repository.
+- A run with nothing to do prints "Nothing changed".
 
-## After installing or updating: reload, then check
+</details>
 
-**A Claude Code or Cursor chat that is already open keeps the old version.** Do one of these:
+<details>
+<summary><b>More ways to reload and check</b></summary>
 
-- **Claude Code, simplest:** start a new session. Type `/exit`, then run `claude` again, or open a new chat in your editor. This loads everything, including the six rules.
-- **Claude Code, keep the session open:** run `/reload-plugins`. It loads the new skills, agents and hooks, and prints what it loaded, for example `Reloaded: 3 plugins · 10 skills · 9 agents · 5 hooks`. The six rules load only when a session starts, so run `/clear` afterwards (or start a new session) to load them too.
-- **Cursor:** open a new chat.
+- **Keep the Claude Code session open:** run `/reload-plugins` (it prints what it loaded, for example `Reloaded: 3 plugins · 10 skills · 9 agents · 5 hooks`), then `/clear` so the six rules load too. The rules load only when a session starts.
+- **Skills:** in a session, run `/skills` or type `/agent-guardrails:`. You should see `lock-in-correction`, `repo-audit`, `repo-memory`, `root-cause-debug`, `test-at-seam` and `verified-review`.
+- **The block test is safe:** if the hook is not active, git only says the branch does not exist.
+- **Cursor:** `ls ~/.cursor/rules/agent-guardrails.mdc ~/.cursor/skills/ | grep agent-guardrails` shows the rule file and six `agent-guardrails-*` skill folders. In a new chat, the same block test gets the same "Blocked by agent-guardrails" answer.
 
-### Check it in Claude Code
+</details>
 
-1. From a terminal:
+<details>
+<summary><b>What the hooks block, and where things live</b></summary>
 
-   ```bash
-   claude plugin list
-   ```
+- **Every tool call:** destructive git (`reset --hard`, `clean -f`, force-push, `--no-verify`, `branch -D`…), catastrophic `rm -rf`, and reading or editing secrets (`.env`, keys, credentials).
+- **Before the agent stops:** if there are uncommitted changes, the repo's `agent-check.sh` runs; a failure goes back to the agent for one retry, then to you.
+- **Claude Code:** the namespaced plugin `agent-guardrails@agent-guardrails`; skills are `/agent-guardrails:<name>`.
+- **Cursor:** an always-on rule, `agent-guardrails-*` skills, a subagent and entries in `~/.cursor/hooks.json`.
 
-   Look for `agent-guardrails@agent-guardrails`, the version you just installed, and `Status: ✔ enabled`.
+</details>
 
-2. In the session, run `/skills`, or type `/agent-guardrails:`. You should see six skills: `lock-in-correction`, `repo-audit`, `repo-memory`, `root-cause-debug`, `test-at-seam` and `verified-review`.
+<details>
+<summary><b>If <code>claude</code> is not found</b></summary>
 
-3. Check that the safety hook is active. Ask Claude:
-
-   > Run `git branch -D agent-guardrails-check`
-
-   Claude should report **"Blocked by agent-guardrails: git branch -D force-deletes unmerged commits…"**. The test is safe: if the hook is not active, git only says the branch does not exist.
-
-### Check it in Cursor
-
-1. These files should exist:
-
-   ```bash
-   ls ~/.cursor/rules/agent-guardrails.mdc ~/.cursor/skills/ | grep agent-guardrails
-   ```
-
-   That is the rule file and six `agent-guardrails-*` skill folders.
-
-2. In a new chat, ask the same thing as in step 3 above. Cursor refuses the command with the same "Blocked by agent-guardrails" message.
-
-### If `claude` is not found
-
-The installer looks for `claude` in `~/.local/bin` even when that folder is not on your `PATH`. If it isn't on your `PATH`, the installer prints the line to add to your shell profile:
+The installer finds `claude` in `~/.local/bin` even when that folder is not on your `PATH`, and prints this line if you need it:
 
 ```bash
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-Add that line to the file your shell reads when it starts:
+Add it to `~/.zshrc` (zsh), or to `~/.bash_profile` for bash in a macOS terminal (`~/.bashrc` if your `~/.bash_profile` already loads it). Then open a new terminal.
 
-- `~/.zshrc` for zsh;
-- `~/.bash_profile` for bash in a macOS terminal, or `~/.bashrc` if your `~/.bash_profile` already loads it.
+</details>
 
-Then open a new terminal.
+<details>
+<summary><b>Team repo: what <code>--project</code> adds</b></summary>
 
-## What runs, and when
+The folder must already exist. Nothing already there is overwritten.
 
-| Phase | What happens | Kind | Triggered |
-| :--- | :--- | :--- | :--- |
-| **Session start** | Six engineering rules load: timeless comments, reuse before writing, reproduce bugs first, lock in corrections, cross-model review, proof of work | Rule | Automatically |
-| **Writing code** | `test-at-seam`: red→green slices through public interfaces, no over-mocking, no unrequested scope | Skill | When the agent builds a feature or test |
-| **Debugging** | `root-cause-debug`: reproduce first, ranked hypotheses, tagged debug logs removed, regression test | Skill | When the agent investigates a bug or failure |
-| **Every tool call** | Blocks destructive git (`reset --hard`, `clean -f`, force-push, `--no-verify`…), catastrophic `rm -rf`, and reading or editing secrets (`.env`, keys, credentials) | Hook | Automatically |
-| **After a correction** | `lock-in-correction`: turns the mistake into a type check, lint rule or test so it can't recur | Skill | When you correct the agent, or it backtracks |
-| **Before the agent stops** | If there are uncommitted changes, runs the repo's `agent-check.sh`; a failure goes back to the agent for one retry | Hook | Automatically, in repos that have the script |
-| **Review and hand-off** | `verified-review`: cleanup, checks, a review by a *different* model, then a `## Proof of work` block | Skill + subagent | Before the agent says "done" |
-| **Remembering** *(optional)* | `repo-memory`: verified, non-obvious repo lessons in `.agents/memory/lessons.md` | Skill | Only in repos that opt in |
-
-In Claude Code these come as the namespaced plugin `agent-guardrails@agent-guardrails` (skills are `/agent-guardrails:<name>`). In Cursor they are an always-on rule, `agent-guardrails-*` skills, a subagent and entries in `~/.cursor/hooks.json`.
-
-## Add to a team repository
-
-```bash
-cd your-repo && bash ~/.agent-guardrails/scripts/install.sh --project .    # add --with-memory for repo-memory
-```
-
-The folder must already exist. This adds, without overwriting anything already there:
-
-- the plugin entry in `.claude/settings.json`, which turns the plugin on (auto-updating from GitHub) for everyone who opens the repo in Claude Code, and deny rules that stop any agent session from reading `.env` or running `git reset --hard` / `git push --force` (your own rules stay; `.env.example` stays readable);
-- `.cursor/rules/agent-guardrails.mdc`;
-- a starter `.claude/agent-check.sh` for the pre-stop check (lint and tests for Python, Node, Go or Gradle, or your `make agent-check` target). Edit it to fit the repo and keep it under a minute.
+| Added | What it does |
+| :--- | :--- |
+| `.claude/settings.json` entries | Turns the plugin on (auto-updating from GitHub) for everyone who opens the repo, and adds deny rules that stop agents reading `.env` or running `git reset --hard` / `git push --force`. Your own rules stay; `.env.example` stays readable. |
+| `.cursor/rules/agent-guardrails.mdc` | The same rules for Cursor |
+| `.claude/agent-check.sh` | The pre-stop check: lint and tests for Python, Node, Go or Gradle, or your `make agent-check` target. Edit it to fit the repo and keep it under a minute. |
+| `.claude/skills/verify/SKILL.md` (`--with-verify`) | A skill to fill in: how to start the app and drive the flows a change touches. Unit tests can pass while a feature is broken. |
+| `REVIEW.md` (`--with-review`) | Review rules as trigger → check rows. `verified-review` applies the rows a diff matches, read from the base branch. |
+| `.agents/memory/lessons.md` (`--with-memory`) | Shared repo lessons for `repo-memory` |
 
 Commit the files. If `.gitignore` excludes `.claude/` or `.cursor/`, the installer prints the `git add -f` command to use: a `!` line in `.gitignore` cannot bring back a file inside an ignored folder.
+
+</details>
+
+<details>
+<summary><b>Why the second-model review runs only on risky changes</b></summary>
+
+Anthropic's [Unhobbling agent harnesses](https://claude.dev/blog/unhobbling-agent-harnesses/) (Dec 2026) reports that a reviewer on every tool call raised cost by 89%, and recommends one check of the finished work against clear criteria instead. The Claude Code team [tunes one reviewer](https://claude.dev/blog/how-the-claude-code-team-thinks-about-verification/) (with a `REVIEW.md`) instead of stacking reviewers. So every change runs the repo's checks, and the review by a different model runs for auth or permissions, payments, data deletion or migrations, public API or schema changes, concurrency, large diffs, or when you ask.
+
+To audit your own instruction files the same way, run Claude Code's `/doctor prompt-audit`.
+
+Measured with `claude plugin eval` on the 7 cases in `plugins/agent-guardrails/evals/` (Sonnet, 2 runs each, Dec 2026): v1.6.0 passed every case at least as often as v1.5.1, at 11% lower total cost. Without the plugin, 4 of the 7 cases fail at least half the time.
+
+</details>
+
+<details>
+<summary><b>Use another reviewer model</b></summary>
+
+By default `verified-review` hands the diff to the `cross-reviewer` subagent on a different Claude model (Opus ↔ Sonnet). To use another model or model family, set **one** of these:
+
+```bash
+export AG_OLLAMA_REVIEW_MODEL="gemma4:26b"    # a local Ollama model
+```
+
+```bash
+export AG_CROSS_REVIEW_CMD="gemini -p 'Review this git diff'"    # any CLI that reads the diff on stdin
+```
+
+If both are set, `AG_CROSS_REVIEW_CMD` wins. The command can also go in `~/.config/agent-guardrails/reviewer-cmd`. A repository's own `.claude/reviewer-cmd` is ignored unless you set `AG_ALLOW_REPO_REVIEWER_CMD=1`, so a cloned repo cannot run commands on your machine.
+
+</details>
+
+<details>
+<summary><b>Safe with your existing setup</b></summary>
+
+- Never edits your `CLAUDE.md`, `settings.json`, rules or skills. Everything it adds is namespaced (`agent-guardrails:*` in Claude Code, `agent-guardrails-*` in Cursor).
+- `~/.cursor/hooks.json` and a project's `.claude/settings.json` are merged: your entries stay, a timestamped backup is kept and its path printed, and a malformed file is left untouched.
+- The hooks allow an action by exiting quietly, so your own stricter hooks and `permissions.deny` rules still apply. To turn off one guard, set `AG_DISABLE_GIT_GUARD=1` or `AG_DISABLE_SECRET_GUARD=1`.
+- Install and upgrade never delete your files. If an older install left the same rules in `~/.claude/rules/agent-guardrails.md`, that file is kept and only its duplicate text is cleared (a copy goes to `~/.claude/backups/agent-guardrails/`). The installer writes the rules there only when the `claude` CLI is unavailable.
+
+</details>
 
 <details>
 <summary><b>Audit a repository (preview: still changing)</b></summary>
@@ -142,6 +200,7 @@ agent-audit --user                           # your own ~/.claude and ~/.cursor 
 | Tool | Its own check | What it covers |
 | :--- | :--- | :--- |
 | Claude Code | `/doctor`, `/doctor prompt-audit`, `claude doctor`, `claude plugin validate` | Install and settings health, context cost of extensions, and (prompt-audit) a model's review of your instruction files for stale or contradicting guidance |
+| Claude API projects | `/claude-api prompt-audit`, `/claude-api harness-audit` | Prompts and agent-loop code written for older models |
 | Codex | `codex doctor`, `/debug-config` | Install, config, auth, and which config layer set a value |
 | Gemini CLI | `/memory list` | Which `GEMINI.md` files load |
 | Copilot CLI | `copilot instruction list` | Which instruction files it merges |
@@ -150,47 +209,24 @@ agent-audit --user                           # your own ~/.claude and ~/.cursor 
 
 </details>
 
-## Use a different model family for reviews
-
-By default `verified-review` hands the diff to the `cross-reviewer` subagent on a different model tier (Opus ↔ Sonnet). To use another model family instead, set **one** of these:
-
-```bash
-export AG_OLLAMA_REVIEW_MODEL="gemma4:26b"    # a local Ollama model
-```
-
-```bash
-export AG_CROSS_REVIEW_CMD="gemini -p 'Review this git diff'"    # any CLI that reads the diff on stdin
-```
-
-If both are set, `AG_CROSS_REVIEW_CMD` wins. The command can also go in `~/.config/agent-guardrails/reviewer-cmd`. A repository's own `.claude/reviewer-cmd` is ignored unless you set `AG_ALLOW_REPO_REVIEWER_CMD=1`, so a cloned repo cannot run commands on your machine.
-
-## Safe with your existing setup
-
-- Never edits your `CLAUDE.md`, `settings.json`, rules or skills. Everything it adds is namespaced (`agent-guardrails:*` in Claude Code, `agent-guardrails-*` in Cursor).
-- `~/.cursor/hooks.json` and a project's `.claude/settings.json` are merged: your entries stay, a timestamped backup is kept and its path printed, and a malformed file is left untouched.
-- The hooks allow an action by exiting quietly, so your own stricter hooks and `permissions.deny` rules still apply. To turn off one guard, set `AG_DISABLE_GIT_GUARD=1` or `AG_DISABLE_SECRET_GUARD=1`.
-- Install and upgrade never delete your files. In Claude Code the plugin loads the rules at session start; if an older install left the same rules in `~/.claude/rules/agent-guardrails.md`, that file is kept and only its duplicate text is cleared (a copy goes to `~/.claude/backups/agent-guardrails/`). The installer writes the rules there only when the `claude` CLI is unavailable.
-
-## Uninstall
-
-```bash
-bash ~/.agent-guardrails/scripts/install.sh --uninstall    # removes only what it installed
-```
-
-## Repository layout
+<details>
+<summary><b>Repository layout and development</b></summary>
 
 | Path | Contents |
 | :--- | :--- |
-| `plugins/agent-guardrails/` | Claude Code plugin: `rules.md`, `skills/`, `agents/`, `hooks/`, `scripts/` |
+| `plugins/agent-guardrails/` | Claude Code plugin: `rules.md`, `skills/`, `agents/`, `hooks/`, `scripts/`, `evals/` |
 | `cursor/` | Cursor rule, review skill, subagent and stop hook |
 | `agent_audit/`, `bin/agent-audit` | The audit CLI |
 | `scripts/install.sh`, `templates/` | The installer and the files it copies into repositories |
-
-## Development
 
 ```bash
 bash tests/test_plugin_structure.sh && bash tests/test_pre_tool_guard.sh \
   && bash tests/test_stop_check.sh && bash tests/test_installer.sh
 python3 -m unittest discover -s tests -p "test_*.py"
 ./bin/agent-audit . --fail-on high
+claude plugin eval plugins/agent-guardrails --scaffold --allow-tools Bash Edit Write --no-publish    # behaviour evals; each case is a real Claude run on your account
 ```
+
+`tests/test_plugin_structure.sh` also keeps this README skimmable: at most 350 words and 6 sections outside the collapsed blocks.
+
+</details>

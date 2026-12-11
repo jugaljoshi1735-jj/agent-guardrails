@@ -7,7 +7,7 @@
 #   Local checkout install:
 #     bash scripts/install.sh [--cursor-only | --claude-only]
 #   Add to a specific repository without overriding existing repo settings:
-#     bash scripts/install.sh --project [/path/to/repo] [--with-memory]
+#     bash scripts/install.sh --project [/path/to/repo] [--with-verify] [--with-review] [--with-memory]
 #   Cleanly remove only agent-guardrails entries:
 #     bash scripts/install.sh --uninstall
 set -euo pipefail
@@ -623,6 +623,8 @@ install_claude_user() {
 install_project() {
   local target_repo="$1"
   local with_memory="$2"
+  local with_verify="$3"
+  local with_review="$4"
   mkdir -p "${target_repo}/.claude" "${target_repo}/.cursor/rules"
 
   run_json_merge "project-settings-merge" "${target_repo}/.claude/settings.json" "${ROOT_DIR}/templates/project-settings.json"
@@ -638,6 +640,17 @@ install_project() {
     cp "${ROOT_DIR}/templates/agent-check.sh" "${target_repo}/.claude/agent-check.sh"
     chmod +x "${target_repo}/.claude/agent-check.sh"
     record_add "Project pre-stop check ($(tilde "${target_repo}/.claude/agent-check.sh"))"
+  fi
+
+  if [ "$with_verify" = "1" ] && [ ! -f "${target_repo}/.claude/skills/verify/SKILL.md" ]; then
+    mkdir -p "${target_repo}/.claude/skills/verify"
+    cp "${ROOT_DIR}/templates/verify-skill/SKILL.md" "${target_repo}/.claude/skills/verify/SKILL.md"
+    record_add "Project verify skill to fill in ($(tilde "${target_repo}/.claude/skills/verify/SKILL.md"))"
+  fi
+
+  if [ "$with_review" = "1" ] && [ ! -f "${target_repo}/REVIEW.md" ]; then
+    cp "${ROOT_DIR}/templates/REVIEW.md" "${target_repo}/REVIEW.md"
+    record_add "Project review rules to fill in ($(tilde "${target_repo}/REVIEW.md"))"
   fi
 
   if [ "$with_memory" = "1" ]; then
@@ -670,7 +683,7 @@ print_project_share_note() {
   local repo="$1" rel ignored="0" settings="0" cd_part=""
   local -a pending=()
   git -C "$repo" rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 0
-  for rel in .claude/settings.json .claude/agent-check.sh .cursor/rules/agent-guardrails.mdc; do
+  for rel in .claude/settings.json .claude/agent-check.sh .cursor/rules/agent-guardrails.mdc .claude/skills/verify/SKILL.md REVIEW.md; do
     [ -f "${repo}/${rel}" ] || continue
     git -C "$repo" ls-files --error-unmatch -- "$rel" >/dev/null 2>&1 && continue
     pending+=("$rel")
@@ -813,12 +826,16 @@ uninstall_all() {
 MODE="both"
 PROJECT_DIR=""
 WITH_MEMORY="0"
+WITH_VERIFY="0"
+WITH_REVIEW="0"
 while [ $# -gt 0 ]; do
   case "$1" in
     --cursor-only) MODE="cursor"; shift ;;
     --claude-only) MODE="claude"; shift ;;
     --uninstall) MODE="uninstall"; shift ;;
     --with-memory) WITH_MEMORY="1"; shift ;;
+    --with-verify) WITH_VERIFY="1"; shift ;;
+    --with-review) WITH_REVIEW="1"; shift ;;
     --project)
       MODE="project"
       if [ $# -ge 2 ] && [[ "${2:-}" != --* ]]; then
@@ -840,10 +857,12 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-if [ "$WITH_MEMORY" = "1" ] && [ "$MODE" != "project" ]; then
-  echo "Error: --with-memory requires --project." >&2
-  exit 1
-fi
+for flag_pair in "--with-memory:$WITH_MEMORY" "--with-verify:$WITH_VERIFY" "--with-review:$WITH_REVIEW"; do
+  if [ "${flag_pair##*:}" = "1" ] && [ "$MODE" != "project" ]; then
+    echo "Error: ${flag_pair%%:*} requires --project." >&2
+    exit 1
+  fi
+done
 
 case "$MODE" in
   uninstall) uninstall_all ;;
@@ -856,7 +875,7 @@ case "$MODE" in
       exit 1
     fi
     PROJECT_DIR="$(cd "$PROJECT_DIR" && pwd)"
-    install_project "$PROJECT_DIR" "$WITH_MEMORY"
+    install_project "$PROJECT_DIR" "$WITH_MEMORY" "$WITH_VERIFY" "$WITH_REVIEW"
     print_change_report "project $(tilde "$PROJECT_DIR")"
     print_project_share_note "$PROJECT_DIR"
     ;;

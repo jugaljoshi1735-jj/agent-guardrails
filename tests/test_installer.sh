@@ -293,6 +293,20 @@ assert gi_lines == ["node_modules/", ".agents/memory/*.local.md"], gi_lines
 print("ok   --project --with-memory validates flags and initializes lessons.md & .gitignore idempotently")
 PY
 
+# 3b. --with-verify / --with-review copy the team templates only when absent, and need --project
+if HOME="$FAKE_HOME" bash "$INSTALLER" --with-review >/dev/null 2>&1; then
+  echo "FAIL --with-review without --project should exit non-zero"
+  exit 1
+fi
+(cd "$TARGET_REPO" && HOME="$FAKE_HOME" bash "$INSTALLER" --project --with-verify --with-review >/dev/null)
+echo "TEAM VERIFY FLOW" >> "${TARGET_REPO}/.claude/skills/verify/SKILL.md"
+echo "TEAM REVIEW ROW" >> "${TARGET_REPO}/REVIEW.md"
+(cd "$TARGET_REPO" && HOME="$FAKE_HOME" bash "$INSTALLER" --project --with-verify --with-review >/dev/null)
+grep -q "TEAM VERIFY FLOW" "${TARGET_REPO}/.claude/skills/verify/SKILL.md" || { echo "FAIL existing verify skill was overwritten"; exit 1; }
+grep -q "TEAM REVIEW ROW" "${TARGET_REPO}/REVIEW.md" || { echo "FAIL existing REVIEW.md was overwritten"; exit 1; }
+grep -q "^name: verify" "${TARGET_REPO}/.claude/skills/verify/SKILL.md" || { echo "FAIL verify skill template not copied"; exit 1; }
+echo "ok   --project --with-verify --with-review add the team templates once and keep the team's edits"
+
 # 3c. --project shows the settings diff with the team's values masked, and refuses a folder that does not exist
 SECRET_REPO=$(mktemp -d)
 mkdir -p "${SECRET_REPO}/.claude"
