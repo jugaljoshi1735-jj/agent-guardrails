@@ -638,7 +638,13 @@ if out=$(env -u CODEX_HOME HOME="$CODEX_HOME_DIR" PATH="/usr/bin:/bin" bash "$IN
   fail_codex "--codex-only without codex on PATH must fail"
 fi
 [[ "$out" == *"codex is not on PATH"* ]] || fail_codex "expected a clear message when codex is missing: $out"
-rm -rf "$CODEX_BIN_DIR" "$CODEX_HOME_DIR"
+
+FRESH_CODEX_HOME=$(mktemp -d)
+out=$(env -u CODEX_HOME HOME="$FRESH_CODEX_HOME" PATH="${CODEX_BIN_DIR}:/usr/bin:/bin" MOCK_CODEX_VER="$CUR_VER" bash "$INSTALLER" --codex-only 2>&1)
+[[ "$out" == *"+ Added: Codex config (~/.codex/config.toml, written by Codex's plugin command)"* ]] \
+  || { rm -rf "$FRESH_CODEX_HOME"; fail_codex "a config.toml that Codex creates must be reported as added: $out"; }
+[[ "$out" != *"config.toml.bak."* ]] || { rm -rf "$FRESH_CODEX_HOME"; fail_codex "there was no earlier config.toml to back up: $out"; }
+rm -rf "$FRESH_CODEX_HOME" "$CODEX_BIN_DIR" "$CODEX_HOME_DIR"
 echo "ok   Codex: plugin added and upgraded through codex's own command, config.toml backed up, trust hint shown, uninstall removes it"
 
 # 4. Test --uninstall leaves all pre-existing user files, overlapping skills, and user hooks intact (and second --uninstall reports Nothing changed)

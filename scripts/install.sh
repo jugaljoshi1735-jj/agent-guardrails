@@ -613,7 +613,10 @@ codex_config_path() {
 snapshot_codex_config() {
   local config snap
   config="$(codex_config_path)"
-  [ -f "$config" ] || return 0
+  if [ ! -f "$config" ]; then
+    echo "absent"
+    return 0
+  fi
   snap="$(mktemp)"
   cp -p "$config" "$snap"
   echo "$snap"
@@ -622,6 +625,10 @@ report_codex_config_change() {
   local snap="$1" config backup
   [ -n "$snap" ] || return 0
   config="$(codex_config_path)"
+  if [ "$snap" = "absent" ]; then
+    [ -f "$config" ] && record_add "Codex config ($(tilde "$config"), written by Codex's plugin command)"
+    return 0
+  fi
   if cmp -s "$snap" "$config"; then
     rm -f "$snap"
     return 0
