@@ -1,6 +1,6 @@
 {
   "name": "agent-guardrails",
-  "version": "1.7.0",
+  "version": "1.7.1",
   "description": "Timeless commenting, DRY pattern hygiene, deterministic course-correction checks, cross-model review, and proof of work",
   "author": {
     "name": "Jugal Joshi",

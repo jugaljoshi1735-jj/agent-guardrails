@@ -95,7 +95,7 @@ Re-running is safe. It pulls the latest version (or says it couldn't, and uses t
 <details>
 <summary><b>More ways to reload and check</b></summary>
 
-- **Keep the Claude Code session open:** run `/reload-plugins` (it prints what it loaded, for example `Reloaded: 3 plugins · 10 skills · 9 agents · 5 hooks`), then `/clear` so the six rules load too. The rules load only when a session starts.
+- **Keep the Claude Code session open:** run `/reload-plugins` (it prints what it loaded, for example `Reloaded: 3 plugins · 10 skills · 9 agents · 5 hooks`), then `/clear` so the seven rules load too. The rules load only when a session starts.
 - **Skills:** in a session, run `/skills` or type `/agent-guardrails:`. You should see `lock-in-correction`, `repo-audit`, `repo-memory`, `root-cause-debug`, `test-at-seam` and `verified-review`.
 - **The block test is safe:** if the hook is not active, git only says the branch does not exist.
 - **Cursor:** `ls ~/.cursor/rules/agent-guardrails.mdc ~/.cursor/skills/ | grep agent-guardrails` shows the rule file and six `agent-guardrails-*` skill folders. In a new chat, the same block test gets the same "Blocked by agent-guardrails" answer.

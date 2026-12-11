@@ -1,11 +1,13 @@
 ---
 name: agent-guardrails-verified-review
-description: "Use before declaring a risky code change complete (auth, money, data deletion or migrations, public APIs or schemas, concurrency, large diffs) or when asked for a code review. Strips stale comments, removes duplicate patterns, runs checks, gets a review from a different model, and outputs Proof of Work."
+description: "Use when asked to review code (an uncommitted change, a branch, or a pull request), and before declaring a risky code change complete (auth, money, data deletion or migrations, public APIs or schemas, concurrency, large diffs). Applies the repository's REVIEW.md, strips stale comments, removes duplicate patterns, runs checks, gets a review from a different model, and outputs Proof of Work."
 ---
 
 # Verified review
 
 Use this workflow for risky changes (auth or permissions, payments or money, deleting data or migrations, public API or schema changes, concurrency, or a diff over about 300 lines) and whenever the user asks for a review. Routine changes still run the Step 2 checks and report their results, without the second-model review: a second reviewer on routine work adds cost without finding more.
+
+If the repository has a `REVIEW.md`, read it before reviewing and check the diff against every row whose trigger it matches; name the row in each finding it produces.
 
 If the user asked purely for a **read-only review** (no edits requested), do not modify files: report comment, duplication, and correctness issues as findings and omit mutating steps.
 
