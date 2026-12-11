@@ -559,6 +559,88 @@ fi
 rm -rf "$NON_GIT_DIR"
 echo "ok   claude CLI status reporting and non-git bootstrap directory protection verified"
 
+# 3g. Codex: installs the same plugin through Codex's own plugin command, backs up config.toml, says to trust the hooks
+CODEX_BIN_DIR=$(mktemp -d)
+CODEX_HOME_DIR=$(mktemp -d)
+cat << 'EOF' > "${CODEX_BIN_DIR}/codex"
+#!/usr/bin/env bash
+# Mirrors codex 0.177: `plugin list` prints "PLUGIN  STATUS  VERSION  SOURCE"; `marketplace add` writes config.toml.
+echo "$*" >> "${HOME}/.codex-mock-calls"
+state="${HOME}/.codex-mock-version"
+case "$1 $2" in
+  "plugin list")
+    echo "PLUGIN                             STATUS              VERSION  SOURCE"
+    if [ -f "$state" ]; then
+      echo "agent-guardrails@agent-guardrails  installed, enabled  $(cat "$state")    /src"
+    else
+      echo "agent-guardrails@agent-guardrails  not installed       ${MOCK_CODEX_VER}    /src"
+    fi ;;
+  "plugin add") echo "${MOCK_CODEX_VER}" > "$state" ;;
+  "plugin remove")
+    if [ "${MOCK_CODEX_REMOVE_FAIL:-0}" = "1" ]; then
+      echo "Error: simulated remove failure" >&2
+      exit 1
+    fi
+    rm -f "$state" ;;
+  "plugin marketplace")
+    if [ "$3" = "add" ] && ! grep -q agent-guardrails "${HOME}/.codex/config.toml" 2>/dev/null; then
+      mkdir -p "${HOME}/.codex"
+      printf '\n[marketplaces.agent-guardrails]\nsource = "%s"\n' "$4" >> "${HOME}/.codex/config.toml"
+    fi
+    if [ "$3" = "upgrade" ]; then
+      echo "Error: marketplace is not configured as a Git marketplace" >&2
+      exit 1
+    fi
+    ;;
+esac
+exit 0
+EOF
+chmod +x "${CODEX_BIN_DIR}/codex"
+mkdir -p "${CODEX_HOME_DIR}/.codex"
+printf 'model = "my-model"\n' > "${CODEX_HOME_DIR}/.codex/config.toml"
+run_codex() {
+  local ver="$1"
+  shift
+  env -u CODEX_HOME HOME="$CODEX_HOME_DIR" PATH="${CODEX_BIN_DIR}:/usr/bin:/bin" MOCK_CODEX_VER="$ver" bash "$INSTALLER" "$@" 2>&1
+}
+fail_codex() {
+  echo "FAIL $1"
+  rm -rf "$CODEX_BIN_DIR" "$CODEX_HOME_DIR"
+  exit 1
+}
+
+snapshot_files "$CODEX_HOME_DIR"
+out=$(run_codex "1.6.0" --codex-only)
+assert_nothing_deleted "$CODEX_HOME_DIR" "Codex install"
+[[ "$out" == *"+ Added: Codex plugin (agent-guardrails@agent-guardrails v1.6.0): skills and hooks"* ]] || fail_codex "expected Codex plugin Added, got: $out"
+[[ "$out" == *"run /hooks and trust the agent-guardrails hooks"* ]] || fail_codex "a new Codex install must say to trust the hooks: $out"
+[[ "$out" == *"~ Updated: Codex config (~/.codex/config.toml, written by Codex's plugin command)"*"backup: ~/.codex/config.toml.bak."* ]] || fail_codex "expected the config.toml change reported with a backup: $out"
+grep -q 'model = "my-model"' "${CODEX_HOME_DIR}/.codex/config.toml" || fail_codex "the user's Codex config lost its own settings"
+grep -q "^plugin add agent-guardrails@agent-guardrails$" "${CODEX_HOME_DIR}/.codex-mock-calls" || fail_codex "expected codex plugin add in the calls log"
+
+out=$(run_codex "$CUR_VER" --codex-only)
+[[ "$out" == *"~ Updated: Codex plugin (agent-guardrails@agent-guardrails v1.6.0 -> v${CUR_VER})"* ]] || fail_codex "expected Codex Updated v1.6.0 -> v${CUR_VER}, got: $out"
+[[ "$out" == *"run /hooks"* ]] || fail_codex "an upgrade changes the hooks' hash, so it must say to trust them again: $out"
+
+out=$(run_codex "$CUR_VER" --codex-only)
+[[ "$out" == *"Nothing changed"* && "$out" != *"run /hooks"* ]] || fail_codex "expected Nothing changed and no trust hint on a repeat run, got: $out"
+
+out=$(MOCK_CODEX_REMOVE_FAIL=1 run_codex "$CUR_VER" --uninstall)
+[[ "$out" == *"Codex plugin was not removed: Error: simulated remove failure"* && "$out" != *"Removed: Codex plugin"* ]] \
+  || fail_codex "a failed codex plugin remove must be reported, not claimed as removed: $out"
+out=$(run_codex "$CUR_VER" --uninstall)
+[[ "$out" == *"Removed: Codex plugin (agent-guardrails@agent-guardrails)"* ]] || fail_codex "expected Codex plugin removed, got: $out"
+
+out=$(run_codex "$CUR_VER")
+[[ "$out" == *"+ Added: Codex plugin"* && "$out" == *"Codex chat"* ]] || fail_codex "the default install must add Codex when codex is on PATH: $out"
+
+if out=$(env -u CODEX_HOME HOME="$CODEX_HOME_DIR" PATH="/usr/bin:/bin" bash "$INSTALLER" --codex-only 2>&1); then
+  fail_codex "--codex-only without codex on PATH must fail"
+fi
+[[ "$out" == *"codex is not on PATH"* ]] || fail_codex "expected a clear message when codex is missing: $out"
+rm -rf "$CODEX_BIN_DIR" "$CODEX_HOME_DIR"
+echo "ok   Codex: plugin added and upgraded through codex's own command, config.toml backed up, trust hint shown, uninstall removes it"
+
 # 4. Test --uninstall leaves all pre-existing user files, overlapping skills, and user hooks intact (and second --uninstall reports Nothing changed)
 HOME="$FAKE_HOME" PATH="/usr/bin:/bin" bash "$INSTALLER" --uninstall >/dev/null
 uninstall_repeat=$(HOME="$FAKE_HOME" PATH="/usr/bin:/bin" bash "$INSTALLER" --uninstall 2>&1)

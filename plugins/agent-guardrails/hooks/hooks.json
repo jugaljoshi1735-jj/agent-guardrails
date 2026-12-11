@@ -13,7 +13,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "Bash|Read|Edit|MultiEdit|Write|NotebookEdit|Grep",
+        "matcher": "Bash|Read|Edit|MultiEdit|Write|NotebookEdit|Grep|apply_patch",
         "hooks": [
           {
             "type": "command",

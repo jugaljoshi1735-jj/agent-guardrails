@@ -227,6 +227,28 @@ with open(os.path.join(os.path.dirname(guard), "..", "hooks", "hooks.json"), enc
 assert any("Grep" in m.split("|") for m in matchers), f"PreToolUse matcher must include Grep: {matchers}"
 print("ok   Hook 2 blocked Grep on secret files and globs, and allowed ordinary searches")
 
+# --- 4b. Codex: shell commands arrive as Bash (string or argv list); file edits as one apply_patch ---
+for cmd_value in ("git reset --hard", ["bash", "-lc", "git reset --hard"]):
+    code, _, err = run_claude("Bash", {"command": cmd_value})
+    assert code == 2 and "Blocked by agent-guardrails" in err, f"Codex Bash {cmd_value!r} not blocked: {err}"
+code, out, _ = run_claude("Bash", {"command": ["git", "status"]})
+assert code == 0 and out == "", "Codex Bash argv list for a safe command must pass"
+
+def patch(*lines: str) -> dict:
+    return {"command": "\n".join(("*** Begin Patch",) + lines + ("*** End Patch",))}
+
+for bad in (
+    patch("*** Add File: config/.env", "+KEY=1"),
+    patch("*** Update File: src/app.py", "@@", "-a", "+b", "*** Move to: secrets.json"),
+    patch("*** Delete File: certs/server.pem"),
+):
+    code, _, err = run_claude("apply_patch", bad)
+    assert code == 2 and "secret/credential" in err, f"apply_patch to a secret file not blocked: {bad} -> {err}"
+code, out, _ = run_claude("apply_patch", patch("*** Add File: .env.example", "+KEY=", "*** Update File: src/app.py", "@@", "+x"))
+assert code == 0 and out == "", "apply_patch to ordinary files and .env.example must pass"
+assert any("apply_patch" in m.split("|") for m in matchers), f"PreToolUse matcher must include apply_patch: {matchers}"
+print("ok   Codex Bash argv lists and apply_patch edits to secret files blocked; ordinary patches allowed")
+
 # --- 5. Coexistence & Escape-Hatch Toggle Test ---
 # Simulate a developer who ALREADY has a stricter personal git hook (blocking ALL `git push`):
 # When `git push origin feature/x` runs, our hook exits 0 with EMPTY stdout, so the user's hook still blocks it!

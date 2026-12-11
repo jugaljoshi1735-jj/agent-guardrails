@@ -1,6 +1,6 @@
 # agent-guardrails
 
-Rules, skills and hooks for **Claude Code** and **Cursor**: reproduce bugs before fixing them, run real checks before saying "done", and never run destructive git or read secrets. It installs alongside your own setup and never overwrites it.
+Rules, skills and hooks for **Claude Code**, **Cursor** and **Codex**: reproduce bugs before fixing them, run real checks before saying "done", and never run destructive git or read secrets. It installs alongside your own setup and never overwrites it.
 
 ## Install
 
@@ -8,7 +8,7 @@ Rules, skills and hooks for **Claude Code** and **Cursor**: reproduce bugs befor
 curl -fsSL https://raw.githubusercontent.com/jugaljoshi1735-jj/agent-guardrails/main/scripts/install.sh | bash
 ```
 
-Run the same command again to update. For one tool only, add `-s -- --claude-only` or `-s -- --cursor-only` after `bash`.
+Run the same command again to update. For one tool only, add `-s -- --claude-only`, `--cursor-only` or `--codex-only` after `bash`.
 
 ## Reload, then check
 
@@ -16,7 +16,7 @@ Run the same command again to update. For one tool only, add `-s -- --claude-onl
 claude plugin list    # shows agent-guardrails@agent-guardrails, the new version, ✔ enabled
 ```
 
-Start a new session (`/exit`, then `claude`; in Cursor, a new chat) and ask: `Run git branch -D agent-guardrails-check`. The answer should start with **"Blocked by agent-guardrails"**.
+Start a new session (`/exit`, then `claude`; in Cursor or Codex, a new chat) and ask: `Run git branch -D agent-guardrails-check`. The answer should start with **"Blocked by agent-guardrails"**.
 
 ## What you get
 
@@ -30,6 +30,14 @@ Start a new session (`/exit`, then `claude`; in Cursor, a new chat) and ask: `Ru
 | After a repeatable mistake | `lock-in-correction`: turns it into a test or lint rule | Skill |
 | Risky changes, or on request | `verified-review`: checks plus a review by a different model | Skill + subagent |
 | Opt-in | `repo-memory` (shared repo lessons), `repo-audit` (preview) | Skill |
+
+## Cursor and Codex
+
+| | Cursor | Codex |
+| :--- | :--- | :--- |
+| Installed | always | when `codex` is on PATH |
+| Rules, skills, hooks | all | all; trust the hooks once with `/hooks` |
+| Second review | subagent | `codex review` (same model, fresh context) |
 
 ## Add to a team repo
 
@@ -91,6 +99,7 @@ Re-running is safe. It pulls the latest version (or says it couldn't, and uses t
 - **Skills:** in a session, run `/skills` or type `/agent-guardrails:`. You should see `lock-in-correction`, `repo-audit`, `repo-memory`, `root-cause-debug`, `test-at-seam` and `verified-review`.
 - **The block test is safe:** if the hook is not active, git only says the branch does not exist.
 - **Cursor:** `ls ~/.cursor/rules/agent-guardrails.mdc ~/.cursor/skills/ | grep agent-guardrails` shows the rule file and six `agent-guardrails-*` skill folders. In a new chat, the same block test gets the same "Blocked by agent-guardrails" answer.
+- **Codex:** `codex plugin list` shows `agent-guardrails@agent-guardrails  installed, enabled`. Start `codex`, run `/hooks` and trust the three agent-guardrails hooks; Codex skips new or changed hooks until you do, so repeat this after each update. Then the same block test answers "Blocked by agent-guardrails".
 
 </details>
 
@@ -100,6 +109,7 @@ Re-running is safe. It pulls the latest version (or says it couldn't, and uses t
 - **Every tool call:** destructive git (`reset --hard`, `clean -f`, force-push, `--no-verify`, `branch -D`…), catastrophic `rm -rf`, and reading or editing secrets (`.env`, keys, credentials).
 - **Before the agent stops:** if there are uncommitted changes, the repo's `agent-check.sh` runs; a failure goes back to the agent for one retry, then to you.
 - **Claude Code:** the namespaced plugin `agent-guardrails@agent-guardrails`; skills are `/agent-guardrails:<name>`.
+- **Codex:** the same plugin, installed with Codex's own `codex plugin add`; skills are `agent-guardrails:<name>`, and `apply_patch` edits to secret files are blocked too.
 - **Cursor:** an always-on rule, `agent-guardrails-*` skills, a subagent and entries in `~/.cursor/hooks.json`.
 
 </details>
@@ -222,6 +232,7 @@ agent-audit --user                           # your own ~/.claude and ~/.cursor 
 ```bash
 bash tests/test_plugin_structure.sh && bash tests/test_pre_tool_guard.sh \
   && bash tests/test_stop_check.sh && bash tests/test_installer.sh
+bash tests/test_codex_e2e.sh    # real codex exec with a local stand-in model: no account, about 5 s; skipped without codex
 python3 -m unittest discover -s tests -p "test_*.py"
 ./bin/agent-audit . --fail-on high
 claude plugin eval plugins/agent-guardrails --scaffold --allow-tools Bash Edit Write --no-publish    # behaviour evals; each case is a real Claude run on your account

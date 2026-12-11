@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Zero-override, idempotent installer for agent-guardrails across Claude Code and Cursor.
+# Zero-override, idempotent installer for agent-guardrails across Claude Code, Cursor and Codex.
 #
 # Usage:
-#   One-line team install (Claude Code + Cursor, user scope):
+#   One-line team install (Claude Code + Cursor, and Codex when it is on PATH; user scope):
 #     curl -fsSL https://raw.githubusercontent.com/jugaljoshi1735-jj/agent-guardrails/main/scripts/install.sh | bash
 #   Local checkout install:
-#     bash scripts/install.sh [--cursor-only | --claude-only]
+#     bash scripts/install.sh [--cursor-only | --claude-only | --codex-only]
 #   Add to a specific repository without overriding existing repo settings:
 #     bash scripts/install.sh --project [/path/to/repo] [--with-verify] [--with-review] [--with-memory]
 #   Cleanly remove only agent-guardrails entries:
@@ -56,6 +56,7 @@ ADDED=()
 UPDATED=()
 REMOVED=()
 VERSION_MISMATCH="0"
+CODEX_HOOKS_NEED_TRUST="0"
 
 # An optional second argument is a block of detail lines printed under the item.
 with_detail() {
@@ -594,6 +595,84 @@ run_claude_plugin_commands() {
   [ "$after_en" = "1" ]
 }
 
+find_codex_bin() {
+  command -v codex 2>/dev/null || true
+}
+
+# Prints the installed version of the plugin in Codex, or nothing.
+codex_plugin_version() {
+  "$1" plugin list 2>/dev/null \
+    | grep -E "^${PLUGIN_ID}[[:space:]]+installed" \
+    | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 || true
+}
+
+# Codex's plugin commands rewrite config.toml, so it is copied first and kept as a backup if it changes.
+codex_config_path() {
+  echo "${CODEX_HOME:-${HOME}/.codex}/config.toml"
+}
+snapshot_codex_config() {
+  local config snap
+  config="$(codex_config_path)"
+  [ -f "$config" ] || return 0
+  snap="$(mktemp)"
+  cp -p "$config" "$snap"
+  echo "$snap"
+}
+report_codex_config_change() {
+  local snap="$1" config backup
+  [ -n "$snap" ] || return 0
+  config="$(codex_config_path)"
+  if cmp -s "$snap" "$config"; then
+    rm -f "$snap"
+    return 0
+  fi
+  backup="${config}.bak.$(date +%Y%m%d%H%M%S)"
+  mv "$snap" "$backup"
+  record_update "Codex config ($(tilde "$config"), written by Codex's plugin command)" "      backup: $(tilde "$backup")"
+}
+
+# Codex reads the same .claude-plugin/marketplace.json, so the Claude plugin installs as is: its skills,
+# and its hooks, which Codex runs only after the user trusts them in /hooks.
+install_codex_user() {
+  local codex_bin="$1"
+  local before after src="$REPO_URL" err_out
+  if [ "${AG_LOCAL_MARKETPLACE:-0}" = "1" ]; then
+    src="$ROOT_DIR"
+  fi
+  before="$(codex_plugin_version "$codex_bin")"
+  [ "$before" = "$PLUGIN_VERSION" ] && return 0
+
+  local snap
+  snap="$(snapshot_codex_config)"
+  "$codex_bin" plugin marketplace add "$src" >/dev/null 2>&1 \
+    || "$codex_bin" plugin marketplace add "$ROOT_DIR" >/dev/null 2>&1 \
+    || true
+  # Only a Git marketplace can be upgraded; a local checkout is read in place.
+  "$codex_bin" plugin marketplace upgrade "$MARKETPLACE_NAME" >/dev/null 2>&1 || true
+  err_out=$("$codex_bin" plugin add "$PLUGIN_ID" 2>&1) || echo "⚠ Codex plugin install warning: ${err_out}" >&2
+  after="$(codex_plugin_version "$codex_bin")"
+
+  report_codex_config_change "$snap"
+
+  if [ -n "$after" ] && [ "$after" != "$before" ]; then
+    if [ -z "$before" ]; then
+      record_add "Codex plugin (${PLUGIN_ID} v${after}): skills and hooks"
+    else
+      record_update "Codex plugin (${PLUGIN_ID} v${before} -> v${after})"
+    fi
+    CODEX_HOOKS_NEED_TRUST="1"
+  fi
+  if [ -n "$after" ] && [ "$after" != "$PLUGIN_VERSION" ]; then
+    VERSION_MISMATCH="1"
+    echo "⚠ Codex reports ${PLUGIN_ID} v${after}, but this checkout is v${PLUGIN_VERSION}. Once v${PLUGIN_VERSION} is pushed to ${REPO_URL}, re-run this installer." >&2
+  fi
+}
+
+print_codex_trust_hint() {
+  [ "$CODEX_HOOKS_NEED_TRUST" = "1" ] || return 0
+  echo "Codex: start codex, run /hooks and trust the agent-guardrails hooks. Codex skips new or changed hooks until you do."
+}
+
 clear_duplicate_user_rules() {
   # The plugin's SessionStart hook already loads rules.md, so a second copy doubles the per-session cost and
   # drifts between versions. The file stays: install and upgrade never delete a file the user already has.
@@ -808,6 +887,20 @@ uninstall_all() {
     fi
   fi
 
+  local codex_bin
+  codex_bin="$(find_codex_bin)"
+  if [ -n "$codex_bin" ] && [ -n "$(codex_plugin_version "$codex_bin")" ]; then
+    local codex_snap codex_err
+    codex_snap="$(snapshot_codex_config)"
+    codex_err=$("$codex_bin" plugin remove "$PLUGIN_ID" 2>&1) || true
+    if [ -z "$(codex_plugin_version "$codex_bin")" ]; then
+      record_remove "Codex plugin (${PLUGIN_ID})"
+    else
+      echo "⚠ Codex plugin was not removed: ${codex_err:-codex still lists it}. Run: codex plugin remove ${PLUGIN_ID}" >&2
+    fi
+    report_codex_config_change "$codex_snap"
+  fi
+
   run_json_merge "cursor-hooks-remove" "${HOME}/.cursor/hooks.json" "$CURSOR_GUARD_CMD" "$CURSOR_STOP_CMD"
   if [ "$MERGE_STATUS" = "REMOVED" ]; then
     record_remove "Cursor hooks entries (~/.cursor/hooks.json)" "$MERGE_DETAIL"
@@ -832,6 +925,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --cursor-only) MODE="cursor"; shift ;;
     --claude-only) MODE="claude"; shift ;;
+    --codex-only) MODE="codex"; shift ;;
     --uninstall) MODE="uninstall"; shift ;;
     --with-memory) WITH_MEMORY="1"; shift ;;
     --with-verify) WITH_VERIFY="1"; shift ;;
@@ -891,14 +985,33 @@ case "$MODE" in
     print_change_report "Claude Code"
     print_path_hint
     ;;
+  codex)
+    CODEX_BIN="$(find_codex_bin)"
+    if [ -z "$CODEX_BIN" ]; then
+      echo "Error: codex is not on PATH. Install Codex first: npm install -g @openai/codex" >&2
+      exit 1
+    fi
+    install_codex_user "$CODEX_BIN"
+    install_cli_symlink
+    print_change_report "Codex"
+    print_codex_trust_hint
+    print_path_hint
+    ;;
   both)
     install_claude_user
     install_cursor_user
-    install_cli_symlink
-    print_change_report "Claude Code & Cursor"
-    if [ "${#ADDED[@]}" -gt 0 ] || [ "${#UPDATED[@]}" -gt 0 ]; then
-      echo "Start a new Claude Code / Cursor chat (or run /reload-plugins in Claude Code)."
+    CODEX_BIN="$(find_codex_bin)"
+    TOOLS_LABEL="Claude Code & Cursor"
+    if [ -n "$CODEX_BIN" ]; then
+      install_codex_user "$CODEX_BIN"
+      TOOLS_LABEL="Claude Code, Cursor & Codex"
     fi
+    install_cli_symlink
+    print_change_report "$TOOLS_LABEL"
+    if [ "${#ADDED[@]}" -gt 0 ] || [ "${#UPDATED[@]}" -gt 0 ]; then
+      echo "Start a new Claude Code / Cursor / Codex chat (or run /reload-plugins in Claude Code)."
+    fi
+    print_codex_trust_hint
     print_path_hint
     ;;
 esac

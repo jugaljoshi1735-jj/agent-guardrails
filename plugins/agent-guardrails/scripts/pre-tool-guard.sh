@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Unified pre-action safety guard for Claude Code (PreToolUse) and Cursor
+# Unified pre-action safety guard for Claude Code and Codex (PreToolUse) and Cursor
 # (beforeShellExecution / beforeReadFile).
 #
 # Enforces two deterministic (<20ms) guards without colliding with existing user hooks:
@@ -30,6 +30,8 @@ SECRET_FILE_RE = re.compile(
 )
 SSH_PRIV_RE = re.compile(r"^id_(rsa|ed25519|ecdsa|dsa)(\..+)?$")
 REDIR_OPS = ("<", ">", ">>", "1>", "2>", "&>", "<>")
+# Codex sends file edits as one apply_patch; these header lines name every file the patch writes.
+PATCH_PATH_RE = re.compile(r"^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$")
 
 mode = None
 args_cli = sys.argv[1:]
@@ -675,8 +677,20 @@ else:
                 deny(f"Searching protected secret/credential files ({gpath or gglob}) is prohibited. Use .env.example instead.")
         allow()
 
+    if tool_name == "apply_patch":
+        if secret_guard_on:
+            patch = tool_input.get("command") or tool_input.get("input") or ""
+            if isinstance(patch, list):
+                patch = "\n".join(str(p) for p in patch)
+            for line in str(patch).splitlines():
+                m = PATCH_PATH_RE.match(line.strip())
+                if m and is_secret_path(m.group(1).strip()):
+                    deny(f"Modifying protected secret/credential file ({m.group(1).strip()}) is prohibited. Use .env.example instead.")
+        allow()
+
     if tool_name == "Bash":
-        cmd = str(tool_input.get("command") or "")
+        cmd = tool_input.get("command") or ""
+        cmd = shlex.join(str(c) for c in cmd) if isinstance(cmd, list) else str(cmd)
         err = check_shell_command(cmd)
         if err:
             deny(err)

@@ -35,6 +35,7 @@ The review must run with fresh context on a **different model** from the author 
    ```bash
    bash "${CLAUDE_PLUGIN_ROOT}/scripts/cross-model-review.sh" "<base-ref>" "<concise requirement summary>"
    ```
+   In Codex, `CLAUDE_PLUGIN_ROOT` is not set: use the plugin folder two levels above this SKILL.md.
    - If exit code is `0`, use its findings as the independent review and record the reviewer model it reports. If that is the model you are running on, it is not a cross-model review: continue to step 2.
    - Never pipe proprietary repository code to an external service that the user/org has not configured.
 
@@ -42,6 +43,7 @@ The review must run with fresh context on a **different model** from the author 
    - Launch the `agent-guardrails:cross-reviewer` subagent with fresh context.
    - **Use a model different from yours:** `cross-reviewer` defaults to `opus`. If you are running on Opus, set the subagent's `model` parameter to `sonnet`; otherwise keep `opus`.
    - Pass only: (a) the user requirement, (b) the git base ref to diff against, (c) how to run tests, and (d) whether the repository has a `REVIEW.md`. Do **not** pass your implementation rationale or bias the reviewer into assuming the code is right.
+   - **In Codex**, which has no `cross-reviewer` subagent, run `codex review --base <base-ref>` instead. It reviews with fresh context but usually on your own model, so record it as `Reviewer model: <model> (same model, fresh context)`.
    - If no distinct second model can be invoked, explicitly record `Independent review: NOT DONE (no second model available)`—never disguise self-review as cross-model review.
 
 ## 4. Resolve findings deterministically
